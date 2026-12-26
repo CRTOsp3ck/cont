@@ -68,9 +68,21 @@ Commit it. Then:
 2. Once they have decided, go back to the specs. In `build`, wait until `cont next --json` returns nothing and `active` is empty, unless the owner wants the change now. Nothing new can start until the project is in `build` again; tickets under way carry on. In `breakdown`, `release` or `done`, go back at once.
 3. Run `cont phase specs </dev/null`. This clears the approvals of the specs, the board and the release. Commit the board. Do Draft as a revision, and Approve. Then re-plan with `cont:cont-breakdown`, which unblocks the held tickets once the owner has approved the board.
 
-If the owner decides against the change, set its last line to `Status: refused <date>`, write their answer in it, and commit it. Unblock every ticket held for it, and the ticket that raised it, with `cont unblock <ID> </dev/null`.
+If the owner decides against the change, set its last line to `Status: refused <date>`, write their answer in it, and commit it. Unblock the ticket that raised it with `cont unblock <ID> </dev/null`, and do Release held tickets.
 
-**How it is built** (the technical spec only): you may decide.
+**Release held tickets.** Before you unblock a ticket whose reason starts `held:`, compare its `spec_refs` with the sections in every change request about what the product does that is still `Status: open`:
+
+- None of them covers it: `cont unblock <ID> </dev/null`.
+- One still covers it: leave it blocked. Record that one, unless the Log already names it: `cont note <ID> "held: spec change <change request file name>" </dev/null`. The reason of a blocked ticket cannot be changed, so this line says what it waits for now.
+
+**How it is built** (the technical spec only): you may decide, **except when the decision adds a dependency.** That needs the owner's yes before it goes into the spec, however the question came up, because agents install what the spec names. If you can settle the question without a new dependency, you may. Otherwise:
+
+- A ticket needs it: block it with `needs owner:`, as `cont:cont-ticket` says under Installs. The run carries on.
+- The planner needs it: put it to the owner with the board, as `cont:cont-breakdown` says.
+- After a yes, do the steps below. The decision record also has the line `Approved by the owner: <date>`, and ends with `Shown to owner: <date>`.
+- After a no, set the change request to `Status: refused <date>`, with their answer in it.
+
+The steps:
 
 1. Write the decision in `<root>/specs/decisions/<date>-<slug>.md`: the question, the choice, the reason, and a last line `Shown to owner: no`.
 2. Update the text in the technical spec, under the same heading.

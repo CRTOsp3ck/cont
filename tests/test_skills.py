@@ -105,6 +105,12 @@ class SkillsTest(unittest.TestCase):
             with self.subTest(skill=name):
                 self.assertIn(command, skill_path(name).read_text(encoding="utf-8"))
 
+    def test_adding_a_dependency_to_the_spec_needs_the_owner(self):
+        text = skill_path("cont-specs").read_text(encoding="utf-8")
+        built = text.partition("**How it is built**")[2].partition("\n## ")[0]
+        self.assertIn("except when the decision adds a dependency", built)
+        self.assertIn("Approved by the owner:", built)
+
     def test_stop_message_tells_the_kinds_of_blocked_ticket_apart(self):
         text = skill_path("cont").read_text(encoding="utf-8").partition("## Stopping")[2]
         self.assertLess(text.index("`needs owner:`"), text.index("`held:`"))

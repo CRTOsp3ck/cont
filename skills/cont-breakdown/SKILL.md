@@ -20,13 +20,15 @@ In the `breakdown` phase, take the first line that fits:
    - the path of `<root>/pack.json`, with its lanes, their limits, and the milestones it suggests
    - the path of the ticket template, `${CLAUDE_PLUGIN_ROOT}/packs/<pack>/templates/ticket.md`
 2. Act on `STATUS` in its report:
-   - `needs-spec-decision`: settle each line under `SPEC GAPS` as `cont:cont-specs` says under Change an approved spec, then send the answers to the same agent, or to a fresh one.
+   - `needs-spec-decision`: settle each line under `SPEC GAPS` as `cont:cont-specs` says under Change an approved spec, then send the answers to the same agent, or to a fresh one. A gap that can be settled only by adding a dependency is the owner's: keep it for step 6, have the planner plan everything that does not wait for the answer, and go on.
    - `blocked`: deal with what it names under `VALIDATE`, then send it back.
    - `ready-for-owner`: go on.
 3. Run `cont validate </dev/null` yourself. It must exit with 0. Check that there is at least one milestone and that each has tickets: an empty milestone can never be completed.
 4. If `LANES WITHOUT GATES` names a lane, agree gates with the owner and write them into `<root>/pack.json`, as in `cont:cont-specs`, Approve, step 2.
 5. Commit the board.
-6. Show the owner the path `<root>/board/BOARD.md` and a summary: the initiatives and epics, the number of tickets, the milestones in order, and where work starts. List the decisions they have not seen (`cont:cont-specs`, Decisions). Stop for approval.
+6. Show the owner the path `<root>/board/BOARD.md` and a summary: the initiatives and epics, the number of tickets, the milestones in order, and where work starts. List the decisions they have not seen (`cont:cont-specs`, Decisions). Put each dependency kept from step 2 to them, with what it is for, its source, its size if known, and the other choices. Stop for approval.
+
+   When they answer about a dependency, follow `cont:cont-specs`, How it is built. Then send the answer to the planner, go back to step 2, and show them the finished board.
 7. Send any comments to the planner, and go back to step 2.
 
 When the owner says yes to the board:
@@ -34,7 +36,7 @@ When the owner says yes to the board:
 1. `cont gate approve board </dev/null`
 2. `cont phase build </dev/null`. If it is refused, the message names what is missing.
 3. If `milestone` is empty in `cont status --json`, run `cont milestone <INI-ID> </dev/null` with the first milestone. Otherwise leave it as it is.
-4. Unblock every ticket that is still blocked with a reason that starts `held: spec change`: `cont unblock <ID> </dev/null`. Leave those held for a change request that is still open.
+4. For every ticket that is still blocked with a reason that starts `held:`, do Release held tickets in `cont:cont-specs`.
 5. Run `rm -f <top>/.cont/replan-base`. Commit the board, with `<root>/pack.json` in a commit of its own if it changed. Then go on to the build phase in `cont:cont`.
 
 ## Re-plan
@@ -58,5 +60,5 @@ Use this after milestone feedback that is more than a few tickets, or after a sp
    git -C <top> diff --cached --find-renames "$(cat <top>/.cont/replan-base)" -- <root>/board
    ```
 
-   It covers everything since the re-plan began, whatever was committed meanwhile. Leave out what only shows tickets under way moving on. Give the tickets added, revised and dropped, one line each with the reason. Send any comments to the planner, and go back to step 4.
+   It covers everything since the re-plan began, whatever was committed meanwhile. Leave out what only shows tickets under way moving on. Give the tickets added, revised and dropped, one line each with the reason. Put any dependency kept from step 2 of First plan to them too, as its step 6 says. Send any comments to the planner, and go back to step 4.
 7. On the owner's yes, do the five steps above for an approved board.

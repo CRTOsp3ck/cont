@@ -130,7 +130,13 @@ Run `cont move <ID> integrating </dev/null`. Minor findings do not hold a pass b
 Do this yourself, one ticket at a time, and take each through step 6 before you begin the next. Otherwise every merge sends the others back.
 
 ```
-git -C <worktree> merge --no-edit <main>
+before="$(git -C <worktree> rev-parse HEAD)"
+git -C <worktree> merge --no-edit <main> && git -C <worktree> diff --name-only "$before" HEAD
+```
+
+The last command lists the files the merge changed. If the project's manifest or lock file is among them, install from it in the worktree before the check, with the install command from the technical spec and one that keeps to the lock file if there is one. The install rule holds for you too. If you took the ticket up here after a break, you cannot tell what an earlier merge changed, so install in any case. Then:
+
+```
 cont check <ID> --stage integration --cwd <worktree> </dev/null
 cont move <ID> verified </dev/null
 ```
@@ -173,7 +179,7 @@ After every report and every status change, go back to step 1 and start whatever
 
 ## Spec conflicts
 
-1. `cont move <ID> blocked --reason "$text" </dev/null`, with the text `spec: <the question>`. If the question is about a dependency that the technical spec does not name, follow Installs instead.
+1. `cont move <ID> blocked --reason "$text" </dev/null`, with the text `spec: <the question>`. If it can be settled only with a dependency that the technical spec does not name, whatever the question was about, follow Installs instead.
 2. Follow `cont:cont-specs`, Change an approved spec: write the change request, and see who decides.
 3. If the owner decides, hold the `todo` tickets that the change affects: tickets that do not reference the sections being changed carry on; tickets that do are blocked until the re-plan is approved, or the owner refuses the change. For each one:
 
@@ -205,7 +211,7 @@ When a builder or a reviewer needs something the install rule does not allow, or
 1. `cont move <ID> blocked --reason "$text" </dev/null`, with the text `needs owner: install <what>, <source>, <size if known>`, or `needs owner: spend <amount> on <what>`.
 2. `cont note <ID> "$text" </dev/null`, with the text `on a yes: <the exact command>`, so that a later session still has it.
 
-The owner sees it in the next stop message. After a yes to that ticket: if it is a project dependency, first write it into the technical spec (`cont:cont-specs`, How it is built), and the builder installs it. Otherwise run the command yourself. Then unblock the ticket. After a no, tell the owner what cannot be built without it.
+The owner sees it in the next stop message. After a yes to that ticket: if it is a project dependency, first write it into the technical spec, with a decision record that says the owner approved it and when (`cont:cont-specs`, How it is built), and the builder installs it. Otherwise run the command yourself. Then unblock the ticket. After a no, tell the owner what cannot be built without it.
 
 ## Blocked tickets
 
@@ -214,7 +220,7 @@ A blocked ticket goes back to the status it had with `cont unblock <ID> </dev/nu
 Look at every blocked ticket when you start, and again before you stop because nothing is ready:
 
 - **Its cause is gone,** for example because the spec question is answered: unblock it.
-- **It starts with `held:`:** leave it. It is unblocked when the re-plan is approved, or when the owner refuses the change.
+- **It starts with `held:`:** in the `build` phase, look at the change request it waits for: the one in the last `held:` line of its Log or, if it has none, in its reason. If that is no longer `Status: open`, an earlier session stopped before it released the ticket: do Release held tickets in `cont:cont-specs`. Otherwise leave it.
 - **It starts with `needs owner:`:** leave it until the owner has said yes or no. See Installs.
 - **It waits for a path another ticket holds:** see Another path.
 - **Its review rounds are used up:** only the owner can grant more. Tell them the open findings at the next stop. On their yes to that ticket, run `cont unblock <ID> --rounds <N> </dev/null`. If the builder has already fixed the last findings, go to step 2 and submit it.

@@ -29,7 +29,7 @@ In this text, `cont` always means the full path `"${CLAUDE_PLUGIN_ROOT}/bin/cont
 - Never delete a branch that holds unmerged work.
 - Never change Claude Code permission settings.
 - Never run `cont gate approve`, `cont unblock --rounds` or `cont drop --abandon` unless the owner said yes to that exact thing in chat, in this session.
-- Never install or download anything, or spend money, without the owner's yes. Their approval of the technical spec is that yes for the project dependencies it names, installed from the project's own manifest or lock file and only inside the project. It covers nothing else.
+- Never install or download anything, or spend money, without the owner's yes. Their approval of the technical spec is that yes for the project dependencies it names, installed from the project's own manifest or lock file and only inside the project. It covers only what the spec named when the owner approved it. A dependency written into the spec later needs its own yes (`cont:cont-specs`, How it is built).
 
 ## Start
 
@@ -109,7 +109,17 @@ Before the first ticket of a session, tell the owner two things in one short mes
 
 When the milestone is finished:
 
-1. In `<top>`, on the main branch, install the project's dependencies, because nothing has done so there yet. Use the install command from the technical spec, and prefer one that keeps to the lock file, such as `npm ci`. The rule the agents follow holds here too: only from the project's own manifest or lock file, only inside the project, nothing system-wide or global, and nothing the approved technical spec does not name. Then run `git -C <top> status --porcelain`. If the install shows up there, the dependency folder is not ignored or a tracked file was changed: make a bug ticket for it, as in step 3, and never commit it. Then run every command under `gates` and `integration_gates` in `<root>/pack.json` once. If one fails, make a bug ticket for it, as in step 3, and go back to building.
+1. In `<top>`, on the main branch, keep a record of the state, and then install the project's dependencies, because nothing else does so there:
+
+   ```
+   git -C <top> status --porcelain > <top>/.cont/before-install
+   ```
+
+   Use the install command from the technical spec, and prefer one that keeps to the lock file, such as `npm ci`. The rule the agents follow holds here too: only from the project's own manifest or lock file, only inside the project, nothing system-wide or global, and nothing the approved technical spec does not name. Then run `git -C <top> status --porcelain` again. Any path that is not in the record comes from the install. Never commit it, and make a bug ticket for it, as in step 3:
+   - An untracked path, such as the dependency folder: it is not ignored. Leave it.
+   - A tracked file: put it back with `git -C <top> restore -- <path>`, or it could stop a later `cont merge`. Never restore a path that is in the record: that change is the owner's.
+
+   Then run every command under `gates` and `integration_gates` in `<root>/pack.json` once, and make a bug ticket for each one that fails. If this step made any bug ticket, from the install or from a gate, commit the board and go back to building.
 2. If `gates` in the status already has `milestone-<INI-ID>`, the owner has passed this milestone before: go to step 4 and leave out the approval. Otherwise tell the owner how to run or try the result, with the exact commands from the technical spec. List the decisions they have not seen (see Decisions in `cont:cont-specs`). Settle any open change request (`cont:cont-specs`, Change an approved spec). Then stop for the owner.
 3. Feedback becomes tickets under the epic concerned. An epic of the current milestone, or of one already passed, can take them; a ticket under a later milestone waits for that milestone. If no epic fits, make one with `cont new epic --title '...' --parent <INI-ID> </dev/null`. Use `cont new bug` for something that works wrongly and `cont new task` for something new:
 
@@ -177,6 +187,6 @@ When you stop, print this, after anything the gate says to show the owner, and n
 - the blocked tickets, in three groups, leaving out empty ones:
   1. **Needs your yes:** each ticket whose reason starts `needs owner:`, with the exact command that would be run on a yes, from its Log
   2. **Blocked:** each other ticket, with its reason and what it needs from the owner
-  3. **Held for a spec change:** each ticket whose reason starts `held:`, by change request. These need nothing themselves; say whether the change still waits for the owner's decision
+  3. **Held for a spec change:** each ticket whose reason starts `held:`, by the change request in the last `held:` line of its Log or, if it has none, in its reason. These need nothing themselves; say whether the change still waits for the owner's decision
 - the one thing you need from the owner first, if any
 - in the build phase: "If a turn ends early, `/loop /cont:cont` starts it again."
