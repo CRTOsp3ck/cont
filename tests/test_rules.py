@@ -397,6 +397,23 @@ class MergeTests(RulesCase):
         self.assertEqual(self.status(), "done")
         self.refused("merge", self.tid)
 
+    def test_merge_keeps_board_changes_made_since_they_were_committed(self) -> None:
+        tree = self.verify()
+        tip = git(tree, "rev-parse", "HEAD")
+        git(self.top, "add", "docs/board")
+        git(self.top, "commit", "-m", "board")
+        self.ok("note", self.tid, "written after the commit")
+        added = add_ticket(self.top, title="Added later")
+        changed = git(self.top, "diff", "--name-only")
+        self.assertIn("docs/board/BOARD.md", changed)
+        self.assertIn(f"docs/board/tickets/{self.tid}", changed)
+        self.ok("merge", self.tid)
+        self.assertTrue(self.in_main(tip))
+        self.assertEqual(self.status(), "done")
+        self.assertIn("written after the commit", ticket(self.top, self.tid)[1])
+        overview = (self.top / "docs/board/BOARD.md").read_text(encoding="utf-8")
+        self.assertIn(f"{added} Added later", overview)
+
     def test_merge_needs_a_verified_ticket(self) -> None:
         self.integrate()
         self.refused("merge", self.tid)

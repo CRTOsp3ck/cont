@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from pathlib import PurePosixPath
 
 from contlib import store
@@ -36,10 +37,32 @@ def initiative_of(items: dict[str, Item], ticket: Item) -> Item | None:
 
 def next_tickets(project: Project, items: dict[str, Item]) -> list[Item]:
     """Return the tickets that can all be started now, in the order to start them."""
+    board = dict(items)  # tickets picked so far are marked as started in this copy only
+    ready = []
+    for item in _not_started(items):
+        if can_start(project, board, item) is None:
+            ready.append(item)
+            board[item.id] = replace(item, meta={**item.meta, "status": "in_progress"})
+    return ready
+
+
+def can_start(project: Project, items: dict[str, Item], ticket: Item) -> str | None:
+    """Return why a ticket that is not started cannot start now, or None if it can."""
+    waiting = [
+        dep for dep in ticket.meta.get("deps", [])
+        if dep not in items or items[dep].meta.get("status") != "done"
+    ]
+    if waiting:
+        return f"it waits for {', '.join(waiting)} to be done"
+    milestone = project.meta.get("milestone", "")
+    initiative = initiative_of(items, ticket)
+    if milestone and (initiative is None or initiative.id != milestone):
+        return f"it is not part of the current milestone {milestone}"
+
     integration = project.pack["integration_lane"]
     busy = 0
     in_lane: Counter[str] = Counter()
-    taken: list[str] = []  # paths somebody is already changing
+    holders: list[Item] = []  # tickets whose paths somebody is already changing
     for item in items.values():
         if item.kind not in TICKET_KINDS:
             continue
@@ -52,21 +75,20 @@ def next_tickets(project: Project, items: dict[str, Item]) -> list[Item]:
         if status == "blocked":
             status = item.meta.get("blocked_from")
         if status in UNMERGED:
-            taken += item.meta.get("touches", [])
+            holders.append(item)
 
     cap = _max_parallel(project)
-    ready = []
-    for item in _candidates(project, items):
-        lane = str(item.meta.get("lane", ""))
-        limit = project.pack["lanes"].get(lane, {}).get("limit", 0)  # 0 is no limit
-        touches = item.meta.get("touches", [])
-        if busy >= cap or (limit and in_lane[lane] >= limit) or overlaps(touches, taken):
-            continue
-        ready.append(item)
-        busy += 1
-        in_lane[lane] += 1
-        taken += touches
-    return ready
+    if busy >= cap:
+        return f"{busy} tickets are being worked on and max_parallel is {cap}"
+    lane = str(ticket.meta.get("lane", ""))
+    limit = project.pack["lanes"].get(lane, {}).get("limit", 0)  # 0 is no limit
+    if limit and in_lane[lane] >= limit:
+        return f"lane {lane} is full (limit {limit})"
+    touches = ticket.meta.get("touches", [])
+    for holder in holders:
+        if overlaps(touches, holder.meta.get("touches", [])):
+            return f"it touches the same paths as {holder.id}"
+    return None
 
 
 def _max_parallel(project: Project) -> int:
@@ -77,23 +99,13 @@ def _max_parallel(project: Project) -> int:
     return cap
 
 
-def _candidates(project: Project, items: dict[str, Item]) -> list[Item]:
-    """Tickets not started whose dependencies are done, in the current milestone if any."""
-    milestone = project.meta.get("milestone", "")
-    found = []
-    for item in items.values():
-        if item.kind not in TICKET_KINDS or item.meta.get("status") != "todo":
-            continue
-        if any(
-            dep not in items or items[dep].meta.get("status") != "done"
-            for dep in item.meta.get("deps", [])
-        ):
-            continue
-        initiative = initiative_of(items, item)
-        if milestone and (initiative is None or initiative.id != milestone):
-            continue
-        found.append((order_of(initiative), item.id, item))
-    return [item for _, _, item in sorted(found, key=lambda entry: entry[:2])]
+def _not_started(items: dict[str, Item]) -> list[Item]:
+    """Tickets still to do, by their initiative's place in the running order, then id."""
+    todo = [
+        item for item in items.values()
+        if item.kind in TICKET_KINDS and item.meta.get("status") == "todo"
+    ]
+    return sorted(todo, key=lambda item: (order_of(initiative_of(items, item)), item.id))
 
 
 def order_of(initiative: Item | None) -> int:

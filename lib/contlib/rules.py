@@ -21,7 +21,10 @@ _MILESTONE_GATE = "milestone-"
 
 
 def claim(project: Project, items: dict[str, Item], ticket_id: str, builder: str) -> None:
-    """Give the ticket to a builder, to start it or to take it over."""
+    """Give the ticket to a builder, to start it or to take it over.
+
+    Starting is held to the same rules as `cont next`; taking over is not.
+    """
     builder = builder.strip()
     if not builder:
         raise store.BadUsage("--builder cannot be empty")
@@ -32,12 +35,9 @@ def claim(project: Project, items: dict[str, Item], ticket_id: str, builder: str
     if status not in ("todo", "in_progress", "changes_requested"):
         raise Refused(f"{item.id} is {status}; it cannot be claimed")
     if status == "todo":
-        waiting = [
-            dep for dep in item.meta.get("deps", [])
-            if dep not in items or items[dep].meta.get("status") != "done"
-        ]
-        if waiting:
-            raise Refused(f"{item.id} waits for {', '.join(waiting)} to be done")
+        reason = ready.can_start(project, items, item)
+        if reason:
+            raise Refused(f"{item.id} cannot start: {reason}")
     _remember_builder(item, builder)
     item.meta.update(status="in_progress", builder=builder, claimed_at=_now())
     store.save_item(project, item)
@@ -192,11 +192,16 @@ def set_phase(project: Project, items: dict[str, Item], to: str) -> None:
         raise Refused(
             f"cannot go from {now} to {to}; allowed: {', '.join(allowed) or 'none'}"
         )
+    if PHASES.index(to) < PHASES.index(now):  # what was approved is about to change
+        redone = ("specs", "board") if to == "specs" else ("board",)
+        for name in redone:
+            project.meta.pop(_gate_key(name), None)
     if to == "breakdown":
         _require_gates(project, ["specs"])
     elif to == "build":
         _require_buildable(project, items)
     elif to == "release":
+        _require_all_done(items)
         _require_gates(project, [_MILESTONE_GATE + item_id for item_id in _milestones(items)])
     elif to == "done":
         _require_gates(project, ["release"])
@@ -250,6 +255,16 @@ def _require_gates(project: Project, names: list[str]) -> None:
         raise Refused(
             f"the owner has not approved: {', '.join(missing)} (`cont gate approve NAME`)"
         )
+
+
+def _require_all_done(items: dict[str, Item]) -> None:
+    unfinished = sorted(
+        item.id for item in items.values()
+        if item.kind in TICKET_KINDS and item.meta.get("status") != "done"
+    )
+    if unfinished:
+        shown = ", ".join(unfinished[:5]) + (", ..." if len(unfinished) > 5 else "")
+        raise Refused(f"{len(unfinished)} tickets are not done: {shown}")
 
 
 def _require_buildable(project: Project, items: dict[str, Item]) -> None:

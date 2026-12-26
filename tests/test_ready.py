@@ -65,6 +65,57 @@ class OverlapTests(unittest.TestCase):
             self.assertIs(ready.overlaps(a, b), expected, f"{a} {b}")
 
 
+class ClaimStartTests(ReadyCase):
+    """`claim` holds a ticket that is not started to the same rules as `next`."""
+
+    def claim(self, tid: str) -> None:
+        self.ok("claim", tid, "--builder", "b1")
+
+    def refused(self, tid: str) -> str:
+        result = cont(self.top, "claim", tid, "--builder", "b1")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertTrue(result.stderr.startswith("refused:"), result.stderr)
+        return result.stderr
+
+    def test_claim_refused_over_the_cap(self) -> None:
+        ids = [self.ticket() for _ in range(4)]
+        for tid in ids[:3]:
+            self.claim(tid)
+        self.assertIn("max_parallel", self.refused(ids[3]))
+
+    def test_claim_refused_over_a_lane_limit(self) -> None:
+        set_lanes(self.top, art=1)
+        first, second = self.ticket(lane="art"), self.ticket(lane="art")
+        self.claim(first)
+        self.assertIn("lane art", self.refused(second))
+
+    def test_claim_refused_on_a_touches_overlap(self) -> None:
+        busy = self.ticket(touches="src/a")
+        clash = self.ticket(touches="src/a/b.py")
+        set_status(self.top, busy, "verified")
+        message = self.refused(clash)
+        self.assertIn(busy, message)
+
+    def test_claim_refused_outside_the_current_milestone(self) -> None:
+        outside = self.ticket()
+        milestone = self.ok("new", "initiative", "--title", "M", "--milestone").strip()
+        self.ok("milestone", milestone)
+        self.assertIn(milestone, self.refused(outside))
+
+    def test_claim_accepts_a_ticket_that_next_leaves_for_later(self) -> None:
+        ids = [self.ticket() for _ in range(5)]
+        self.assertEqual(self.next(), ids[:3])
+        self.claim(ids[3])
+
+    def test_hand_over_is_not_held_to_the_start_rules(self) -> None:
+        ids = [self.ticket(touches="src") for _ in range(2)]
+        set_project(self.top, max_parallel=1)
+        for status in ("in_progress", "changes_requested"):
+            for tid in ids:
+                set_status(self.top, tid, status)
+            self.ok("claim", ids[0], "--builder", "b2")
+
+
 class NextTests(ReadyCase):
     def test_next_prints_id_lane_title(self) -> None:
         self.assertEqual(self.ok("next"), "")

@@ -198,6 +198,7 @@ class PhaseTests(BoardCase):
         self.assertIn("TSK-9999", self.refused("phase", "build"))
         set_ticket(self.top, tid, deps=[])
         self.ok("phase", "build")
+        set_status(self.top, tid, "done")
         self.assertIn(initiative, self.refused("phase", "release"))
         self.ok("gate", "approve", f"milestone-{initiative}")
         self.ok("phase", "release")
@@ -223,6 +224,7 @@ class PhaseTests(BoardCase):
             self.refused("phase", name)
         set_project(self.top, phase="build", gate_specs="2026-01-01")
         self.ok("phase", "specs")
+        self.ok("gate", "approve", "specs")
         self.ok("phase", "breakdown")
         set_project(self.top, phase="build")
         self.ok("phase", "breakdown")
@@ -230,6 +232,30 @@ class PhaseTests(BoardCase):
         set_project(self.top, phase="release")
         self.refused("phase", "specs")
         self.assertEqual(cont(self.top, "phase", "nonsense").returncode, 2)
+
+
+    def test_going_back_to_specs_needs_fresh_approval(self) -> None:
+        set_project(self.top, phase="build", gate_specs="2026-01-01", gate_board="2026-01-01")
+        self.ok("phase", "specs")
+        self.assertNotIn("gate_specs", self.meta())
+        self.assertNotIn("gate_board", self.meta())
+        self.assertIn("specs", self.refused("phase", "breakdown"))
+
+    def test_going_back_to_breakdown_needs_a_fresh_board_approval(self) -> None:
+        set_project(self.top, phase="build", gate_specs="2026-01-01", gate_board="2026-01-01")
+        self.ok("phase", "breakdown")
+        self.assertEqual(self.meta()["gate_specs"], "2026-01-01")
+        self.assertNotIn("gate_board", self.meta())
+        self.assertIn("board", self.refused("phase", "build"))
+
+    def test_release_needs_every_ticket_done(self) -> None:
+        tid = add_ticket(self.top)  # its initiative is no milestone
+        set_project(self.top, phase="build")
+        for status in ("todo", "verified", "blocked"):
+            set_status(self.top, tid, status)
+            self.assertIn(tid, self.refused("phase", "release"))
+        set_status(self.top, tid, "done")
+        self.ok("phase", "release")
 
 
 class MilestoneTests(BoardCase):
