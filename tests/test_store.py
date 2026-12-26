@@ -197,6 +197,24 @@ class FindProjectTest(unittest.TestCase):
         self.assertEqual((meta["phase"], after), ("specs", body))
 
 
+class LockReloadTest(unittest.TestCase):
+    def test_lock_rereads_header_and_pack(self):
+        repo = make_project()
+        first = store.find_project(repo)
+        second = store.find_project(repo)
+        with store.board_lock(first):
+            first.meta["phase"] = "specs"
+            store.save_project_meta(first)
+            store.write_atomic(first.root / "pack.json", '{"name": "changed"}\n')
+        with store.board_lock(second):
+            self.assertEqual(second.meta["phase"], "specs")
+            self.assertEqual(second.pack, {"name": "changed"})
+            second.meta["milestone"] = "INI-001"
+            store.save_project_meta(second)
+        meta = store.find_project(repo).meta
+        self.assertEqual((meta["phase"], meta["milestone"]), ("specs", "INI-001"))
+
+
 class WriteTest(unittest.TestCase):
     def test_write_atomic_keeps_old_file_on_failure(self):
         folder = make_repo()

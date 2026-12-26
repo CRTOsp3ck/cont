@@ -80,8 +80,6 @@ def find_project(start: Path) -> Project:
         main = marker["main"]
     except (KeyError, TypeError):
         raise NotAProject(f"{marker_path}: needs `root` and `main`") from None
-    project_file = root / "project.md"
-    meta, _ = frontmatter.parse(project_file.read_text(encoding="utf-8"), str(project_file))
     return Project(
         top=top,
         root=root,
@@ -89,9 +87,15 @@ def find_project(start: Path) -> Project:
         reviews=root / "reviews",
         specs=root / "specs",
         main=main,
-        meta=meta,
+        meta=_read_meta(root),
         pack=_read_json(root / "pack.json"),
     )
+
+
+def _read_meta(root: Path) -> dict:
+    path = root / "project.md"
+    meta, _ = frontmatter.parse(path.read_text(encoding="utf-8"), str(path))
+    return meta
 
 
 def _read_json(path: Path) -> dict:
@@ -125,9 +129,15 @@ def write_atomic(path: Path, text: str) -> None:
 
 @contextlib.contextmanager
 def board_lock(project: Project) -> Iterator[None]:
-    """Hold the board for this process alone. A second holder waits."""
+    """Hold the board for this process alone. A second holder waits.
+
+    `meta` and `pack` are read again once the lock is held, so that saving them
+    cannot undo what another process wrote in the meantime.
+    """
     with open(project.board / ".lock", "a") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
+        project.meta = _read_meta(project.root)
+        project.pack = _read_json(project.root / "pack.json")
         yield  # closing the file releases the lock
 
 
