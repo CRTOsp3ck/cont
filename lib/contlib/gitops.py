@@ -50,7 +50,10 @@ def is_ancestor(top: Path, a: str, b: str) -> bool:
 def resolve_commit(cwd: Path, name: str) -> str | None:
     """Return the full id of the commit `name` stands for in `cwd`, or None."""
     result = _run(cwd, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{commit}}")
-    return result.stdout.strip() if result.returncode == 0 else None
+    found = result.stdout.strip()  # `^name` resolves too, but to `^<id>`, which is no commit
+    if result.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", found):
+        return None
+    return found
 
 
 def code_contains(project: Project, commit: str) -> bool:
@@ -108,13 +111,23 @@ def current_branch(top: Path) -> str | None:
 def merge_branch(top: Path, name: str, message: str) -> str:
     """Merge the branch into the checked out one with a merge commit, and return its id.
 
-    A merge that fails is undone and refused.
+    Refused if a merge is already in progress, which is left as it is. A merge of our
+    own that fails is undone and refused.
     """
+    if _merging(top) is not None:
+        raise Refused(f"a merge is in progress in {top}; finish or abort it first")
+    tip = branch_tip(top, name)
     result = _run(top, "merge", "--no-ff", "-m", message, f"refs/heads/{name}")
     if result.returncode != 0:
-        _run(top, "merge", "--abort")  # fails harmlessly if the merge never started
+        if _merging(top) == tip:  # only ever abort the merge started here
+            _run(top, "merge", "--abort")
         raise Refused(f"git merge failed: {_said(result)}")
     return _must(top, "rev-parse", "HEAD").strip()
+
+
+def _merging(top: Path) -> str | None:
+    """Return the commit a merge in progress is bringing in, or None if there is none."""
+    return resolve_commit(top, "MERGE_HEAD")
 
 
 def ensure_worktree(project: Project, ticket_id: str) -> Path:

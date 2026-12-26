@@ -239,7 +239,13 @@ def _given_reason(project: Project, item: Item, reason: str | None) -> None:
         raise store.BadUsage("this move needs --reason")
 
 
-def _rounds_left(project: Project, item: Item, reason: str | None) -> None:
+def _ready_for_review(project: Project, item: Item, reason: str | None) -> None:
+    lane = item.meta.get("lane")
+    if not project.pack["gates"].get(lane) and not project.pack["integration_gates"]:
+        raise Refused(
+            f"lane {lane} has no gates, so {item.id} could never pass review; "
+            f"define gates for the lane in the project's pack.json first"
+        )
     if _round(item) >= _round_limit(item):
         raise Refused(f"{_round_limit(item)} review rounds used; block the ticket")
 
@@ -286,7 +292,7 @@ def _passed_integration(project: Project, item: Item, reason: str | None) -> str
 
 
 _TRANSITIONS: dict[tuple[str, str], Callable[[Project, Item, str | None], str | None]] = {
-    ("in_progress", "in_review"): _rounds_left,
+    ("in_progress", "in_review"): _ready_for_review,
     ("in_review", "changes_requested"): _failed_in_review,
     ("in_review", "integrating"): _passed_review,
     ("integrating", "verified"): _passed_integration,

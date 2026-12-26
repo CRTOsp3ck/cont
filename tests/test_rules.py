@@ -135,6 +135,15 @@ class MoveTests(RulesCase):
         self.ok("move", self.tid, "in_review")
         self.assertEqual(ticket(self.top, self.tid)[0]["review_round"], 2)
 
+    def test_submit_needs_gates_for_the_ticket(self) -> None:
+        set_gates(self.top, "code", [])
+        self.ok("claim", self.tid, "--builder", "b1")
+        message = self.refused("move", self.tid, "in_review")
+        self.assertIn("pack.json", message)
+        self.assertEqual(self.status(), "in_progress")
+        set_gates(self.top, "integration", PASSING)
+        self.ok("move", self.tid, "in_review")
+
     def test_fourth_round_refused(self):
         top = make_project(); tid = add_ticket(top)
         set_gates(top, "code", [{"name": "ok", "cmd": "true", "timeout": 5}])
@@ -430,6 +439,20 @@ class MergeTests(RulesCase):
         self.assertEqual(git(self.top, "rev-parse", "main"), before)
         self.assertEqual(self.status(), "verified")
 
+    def test_a_merge_already_in_progress_is_left_alone(self) -> None:
+        self.verify()
+        git(self.top, "switch", "-c", "other")
+        self.commit(self.top, "o.txt")
+        git(self.top, "switch", "main")
+        git(self.top, "merge", "--no-ff", "--no-commit", "other")
+        (self.top / "o.txt").write_text("edited by hand")
+        git(self.top, "add", "o.txt")
+        self.assertIn("merge is in progress", self.refused("merge", self.tid))
+        self.assertTrue((self.top / ".git/MERGE_HEAD").exists())
+        self.assertEqual(git(self.top, "show", ":o.txt"), "edited by hand")
+        self.assertEqual((self.top / "o.txt").read_text(), "edited by hand")
+        self.assertEqual(self.status(), "verified")
+
     def test_second_of_two_tickets_is_integrated_again(self) -> None:
         second = add_ticket(self.top)
         first_tree = self.verify()
@@ -474,7 +497,7 @@ class ReviewTests(RulesCase):
     def test_review_needs_a_real_commit(self) -> None:
         self.submit()
         args = ("review", self.tid, "--verdict", "pass", "--reviewer", "r1")
-        for bad in ("1234567890", "nonsense", ""):
+        for bad in ("1234567890", "nonsense", "", "^HEAD"):
             self.assertIn("commit", self.refused(*args, "--commit", bad, stdin="x"))
         self.assertEqual(cont(self.top, *args, stdin="x").returncode, 2)
         self.assertFalse(self.round_file().exists())
