@@ -69,7 +69,7 @@ def _new(args: argparse.Namespace) -> int:
 
 def _piped_text() -> str:
     """Return what was piped or redirected to stdin, or "" if nothing was."""
-    if sys.stdin.isatty():
+    if sys.stdin is None or sys.stdin.isatty():  # None when stdin is closed
         return ""
     # Some agent shells hand over a socket that is never written to or closed.
     if stat.S_ISSOCK(os.fstat(sys.stdin.fileno()).st_mode):
@@ -90,8 +90,8 @@ def _new_item(project: store.Project, args: argparse.Namespace, body: str) -> st
         body,
         parent=args.parent,
         lane=args.lane,
-        deps=_comma_list(args.deps),
-        touches=_comma_list(args.touches),
+        deps=_comma_list(",".join(args.deps)),
+        touches=_comma_list(",".join(args.touches)),
         specs=args.spec,
         template=_PACKS / str(project.meta.get("pack", "")) / "templates" / "ticket.md",
     )
@@ -138,8 +138,8 @@ def _add_new_arguments(parser: argparse.ArgumentParser) -> None:
         sub.add_argument("--parent", required=True, metavar="ID")
         if kind in items.TICKET_KINDS:
             sub.add_argument("--lane", required=True, metavar="L")
-            sub.add_argument("--deps", default="", metavar="A,B")
-            sub.add_argument("--touches", default="", metavar="P1,P2")
+            sub.add_argument("--deps", action="append", default=[], metavar="A,B")
+            sub.add_argument("--touches", action="append", default=[], metavar="P1,P2")
             sub.add_argument("--spec", action="append", default=[], metavar="FILE#slug")
 
 

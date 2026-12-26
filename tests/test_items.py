@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import socket
 import subprocess
@@ -130,6 +131,70 @@ class NewTest(Case):
                     timeout=20,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_unclosed_fence_is_closed_before_the_log_heading(self):
+        repo = make_project()
+        add_ticket(repo)
+        cases = {
+            "```\nunclosed": "```\nunclosed\n```\n\n## Log\n",
+            "~~~~\n~~~\n": "~~~~\n~~~\n~~~~\n\n## Log\n",
+            "## Log\n\n```sh\n": "## Log\n\n```sh\n```\n",
+        }
+        for stdin, expected in cases.items():
+            with self.subTest(stdin=stdin):
+                out = self.ok(
+                    repo, "new", "bug", "--title", "X", "--parent", "EPC-001", "--lane", "code",
+                    stdin=stdin,
+                )
+                body = store.load_items(store.find_project(repo))[out.strip()].body
+                self.assertEqual(body, expected)
+
+    def test_new_refuses_dep_that_is_not_a_ticket(self):
+        repo = make_project()
+        add_ticket(repo)
+        before = board_files(repo)
+        for deps in ("TSK-0009", "INI-001", "EPC-001", "TSK-0001,TSK-0009"):
+            with self.subTest(deps=deps):
+                self.assertRefused(
+                    self.task(
+                        repo, "--parent", "EPC-001", "--lane", "code", "--spec", SPEC,
+                        "--deps", deps,
+                    )
+                )
+        self.assertEqual(board_files(repo), before)
+
+    def test_repeated_options_accumulate(self):
+        repo = make_project()
+        add_ticket(repo)
+        add_ticket(repo, kind="bug")
+        add_ticket(repo, kind="spike")
+        spec = repo / "docs/specs/PRODUCT.md"
+        spec.write_text(spec.read_text() + "\n## Feature two\n")
+        result = self.task(
+            repo, "--parent", "EPC-001", "--lane", "code",
+            "--deps", "TSK-0001", "--deps", "BUG-0001,SPK-0001",
+            "--touches", "a", "--touches", "b,c",
+            "--spec", SPEC, "--spec", "PRODUCT.md#feature-two",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        meta = header(repo, result.stdout.strip())
+        self.assertEqual(meta["deps"], ["TSK-0001", "BUG-0001", "SPK-0001"])
+        self.assertEqual(meta["touches"], ["a", "b", "c"])
+        self.assertEqual(
+            [ref.split("@")[0] for ref in meta["spec_refs"]], [SPEC, "PRODUCT.md#feature-two"]
+        )
+
+    def test_closed_stdin_gives_the_default_body(self):
+        repo = make_project()
+        add_ticket(repo)
+        result = subprocess.run(
+            [str(CONT), "new", "bug", "--title", "X", "--parent", "EPC-001", "--lane", "code"],
+            cwd=repo, env=GIT_ENV, capture_output=True, text=True, timeout=20,
+            preexec_fn=lambda: os.close(0),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = store.load_items(store.find_project(repo))[result.stdout.strip()].body
+        self.assertIn("## Description\n", body)
 
     def test_new_task_requires_parent_lane_and_spec(self):
         repo = make_project()

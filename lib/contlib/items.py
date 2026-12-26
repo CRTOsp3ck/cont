@@ -50,6 +50,10 @@ def new_ticket(
         raise Refused("touches takes path prefixes, without wildcards")
     if kind == "task" and not specs:
         raise Refused("a task needs at least one --spec FILE#slug")
+    board = store.load_items(project)
+    for dep in deps:
+        if dep not in board or board[dep].kind not in TICKET_KINDS:
+            raise Refused(f"no ticket with id {dep}")
     refs = [_stamp(project, spec) for spec in specs]
 
     if not body.strip():
@@ -90,27 +94,34 @@ def _create(project: Project, kind: str, title: str, body: str, fields: dict) ->
 def _ending_in_log(body: str) -> str:
     """Return the body with `## Log` as its last heading, adding one if need be."""
     body = body.rstrip("\n") + "\n"
+    fence = list(_fences(body.split("\n")))[-1]
+    if fence:  # left open, it would swallow the heading and every later note
+        body += fence + "\n"
     headings = list(_headings(body.split("\n")))
     if headings and headings[-1][1:] == (2, "Log"):
         return body
     return body + "\n## Log\n"
 
 
+def _fences(lines: list[str]) -> Iterator[str]:
+    """For each line, yield the code fence still open after it, or ""."""
+    fence = ""
+    for line in lines:
+        marker = _FENCE.fullmatch(line)
+        if not fence:
+            fence = marker[1] if marker else ""
+        elif marker and marker[1].startswith(fence) and not marker[2].strip():
+            fence = ""
+        yield fence
+
+
 def _headings(lines: list[str]) -> Iterator[tuple[int, int, str]]:
     """Yield (line index, level, text) for each heading outside code blocks."""
-    fence = ""
-    for index, line in enumerate(lines):
-        marker = _FENCE.fullmatch(line)
-        if fence:
-            if marker and marker[1].startswith(fence) and not marker[2].strip():
-                fence = ""
-        elif marker:
-            fence = marker[1]
-        else:
-            heading = _HEADING.fullmatch(line)
-            if heading:
-                text = _CLOSING_HASHES.sub("", heading[2] or "")
-                yield index, len(heading[1]), text
+    for index, (line, fence) in enumerate(zip(lines, _fences(lines))):
+        heading = None if fence else _HEADING.fullmatch(line)
+        if heading:
+            text = _CLOSING_HASHES.sub("", heading[2] or "")
+            yield index, len(heading[1]), text
 
 
 def _slug(heading: str) -> str:
