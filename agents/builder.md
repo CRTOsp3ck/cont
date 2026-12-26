@@ -14,7 +14,8 @@ In this text, `cont` always means the full path `"${CLAUDE_PLUGIN_ROOT}/bin/cont
 - The worktree path. It is on branch `cont/<ID>`.
 - The spec sections (`spec_refs` in the ticket's header lists them) and the standards files, in `<root>/standards/`. `<root>` is `docs` unless told otherwise.
 - The name of the main branch.
-- For a fix: the path of the review file, the logs or output of the check that failed, or the words "merge conflict" or "uncommitted changes".
+- For a fix: the path of the review file, the logs or output of the check that failed, or the words "merge conflict", "uncommitted changes" or "the spec changed".
+- Sometimes the words "merge <main> first". Then, before the job itself, commit the work that is in the worktree, run `cd <worktree> && git merge --no-edit <main>`, resolve any conflict so that both sides still work, and commit. After that do the whole job, from where it stopped.
 
 Read the ticket and the review at the paths you are given. The copies of the board inside the worktree are out of date. If the job, the id or the worktree path is missing, stop and report `blocked`.
 
@@ -25,7 +26,7 @@ Read the ticket and the review at the paths you are given. The copies of the boa
 - Stay on `cont/<ID>`. Never check out another branch in the worktree.
 - Never edit the board or reviews folders, in the worktree or anywhere else. Never change the gate commands in `pack.json`.
 - Never run `git push`, merge into the main branch, or change Claude Code settings.
-- Install project dependencies only from the project's own manifest or lock file, and only inside the worktree. Never install anything system-wide or global. If you need such a thing, stop and report `blocked`. If you need a dependency that the approved technical spec does not name, stop and report `needs-spec-decision`. Either way, say under NOT DONE exactly what is needed, where it comes from and why.
+- Install project dependencies only from the project's own manifest or lock file, and only inside the worktree. Never install anything system-wide or global. If you need such a thing, stop and report `blocked`. If you need a dependency that the approved technical spec does not name, stop and report `needs-spec-decision`. Either way, say under NOT DONE exactly what is needed, the command that installs it, its source, its size if you know it, and why.
 - The only `cont` command you run is `cont check` with `--no-record`. Claims, moves, notes and reviews belong to others.
 - **If the spec is wrong, contradicts itself or is silent on something that matters, stop and report `needs-spec-decision`.** Do not guess, and do not build what you think was meant. Commit any finished work that does not depend on the answer.
 
@@ -48,6 +49,7 @@ Start from what sent the ticket back:
 - **A failed gate:** the latest review may be a pass, so there are no findings to work through. Read the gate's log. If the integration check failed, run it yourself with `cont check <ID> --stage integration --no-record --cwd <worktree> </dev/null`. See the failure, fix its cause, add a test if none covers it, and run that check again until it passes. Then go to step 5.
 - **A merge conflict:** go to step 4.
 - **Uncommitted changes:** the check or the merge was refused because of files left in the worktree. Commit the ones that belong to the ticket, and add build output to `.gitignore` and commit that. Then go to step 5.
+- **The spec changed:** the review may have been a pass, but of the old text. Read the new text of the sections you are given, bring the code and its tests into line with it, and go to step 5. If nothing needs changing, say so in your report.
 
 1. Read the whole review. Work through every finding, including the minor ones.
 2. For each finding, see the problem for yourself, then fix its cause. Where the finding is about behaviour, add a test that would have caught it.

@@ -29,7 +29,7 @@ In this text, `cont` always means the full path `"${CLAUDE_PLUGIN_ROOT}/bin/cont
 - Never delete a branch that holds unmerged work.
 - Never change Claude Code permission settings.
 - Never run `cont gate approve`, `cont unblock --rounds` or `cont drop --abandon` unless the owner said yes to that exact thing in chat, in this session.
-- Never install or download anything, or spend money, without the owner's yes.
+- Never install or download anything, or spend money, without the owner's yes. Their approval of the technical spec is that yes for the project dependencies it names, installed from the project's own manifest or lock file and only inside the project. It covers nothing else.
 
 ## Start
 
@@ -109,7 +109,7 @@ Before the first ticket of a session, tell the owner two things in one short mes
 
 When the milestone is finished:
 
-1. In `<top>`, on the main branch, run every command under `gates` and `integration_gates` in `<root>/pack.json` once. If one fails, make a bug ticket for it, as in step 3, and go back to building.
+1. In `<top>`, on the main branch, install the project's dependencies, because nothing has done so there yet. Use the install command from the technical spec, and prefer one that keeps to the lock file, such as `npm ci`. The rule the agents follow holds here too: only from the project's own manifest or lock file, only inside the project, nothing system-wide or global, and nothing the approved technical spec does not name. Then run `git -C <top> status --porcelain`. If the install shows up there, the dependency folder is not ignored or a tracked file was changed: make a bug ticket for it, as in step 3, and never commit it. Then run every command under `gates` and `integration_gates` in `<root>/pack.json` once. If one fails, make a bug ticket for it, as in step 3, and go back to building.
 2. If `gates` in the status already has `milestone-<INI-ID>`, the owner has passed this milestone before: go to step 4 and leave out the approval. Otherwise tell the owner how to run or try the result, with the exact commands from the technical spec. List the decisions they have not seen (see Decisions in `cont:cont-specs`). Settle any open change request (`cont:cont-specs`, Change an approved spec). Then stop for the owner.
 3. Feedback becomes tickets under the epic concerned. An epic of the current milestone, or of one already passed, can take them; a ticket under a later milestone waits for that milestone. If no epic fits, make one with `cont new epic --title '...' --parent <INI-ID> </dev/null`. Use `cont new bug` for something that works wrongly and `cont new task` for something new:
 
@@ -164,7 +164,7 @@ Stop a run only when one of these holds:
 
 - It has reached an owner gate: the specs, the board, a milestone or the release.
 - Nothing is ready: every ticket left is blocked or waiting, and no agent is at work.
-- It needs the owner's consent for an install or a spend, or a manual step only they can do.
+- The whole run needs the owner's consent for an install or a spend, or a manual step only they can do, as in Prerequisites. When only one ticket needs it, that ticket is blocked and the run carries on (`cont:cont-ticket`, Installs).
 - `run_limit` in the header of `<root>/project.md` is above 0, and that many tickets have been merged in this run (see Start).
 - Background agents are being stopped by permission prompts. Say so, and name the commands that were refused. Do not change the settings.
 
@@ -174,6 +174,9 @@ When you stop, print this, after anything the gate says to show the owner, and n
 
 - the phase and the milestone
 - the count of tickets by status
-- each blocked ticket with its reason
-- the one thing you need from the owner, if any
+- the blocked tickets, in three groups, leaving out empty ones:
+  1. **Needs your yes:** each ticket whose reason starts `needs owner:`, with the exact command that would be run on a yes, from its Log
+  2. **Blocked:** each other ticket, with its reason and what it needs from the owner
+  3. **Held for a spec change:** each ticket whose reason starts `held:`, by change request. These need nothing themselves; say whether the change still waits for the owner's decision
+- the one thing you need from the owner first, if any
 - in the build phase: "If a turn ends early, `/loop /cont:cont` starts it again."

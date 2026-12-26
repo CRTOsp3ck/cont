@@ -25,7 +25,7 @@ In the `specs` phase, take the first line that fits:
    - for a revision: that the drafts exist, and the path of every open change request
 3. Its report starts with `OPEN QUESTIONS`. Put them to the owner one at a time, each with its choices and the writer's suggestion. Tell the owner everything under `CANNOT DELIVER`.
 4. Send the answers to the same agent, or to a fresh one with the same inputs if it is gone. Repeat until the report says `STATUS: ready-for-owner` and there are no open questions left.
-5. Give the owner the paths under `FILES` and ask them to read and approve. Send their comments back to the agent as in step 4. Silence, or an answer to something else, is not approval.
+5. Give the owner the paths under `FILES` and ask them to read and approve. Say that approving the technical spec also allows the project dependencies it names to be installed inside the project. Send their comments back to the agent as in step 4. Silence, or an answer to something else, is not approval.
 
 ## Approve
 
@@ -58,11 +58,17 @@ Commit it. Then:
 
 **What the product does** (the product spec, or anything the user would notice, or a cost): the owner decides.
 
-1. Ask the owner at the next stop, or now if they are here. Before and after they decide, one rule holds: **tickets that do not reference the sections being changed carry on; tickets that do are not started until the re-plan is approved.**
-2. Once they have decided, go back to the specs. In `build`, wait until only tickets held by that rule are left to start, or the milestone is finished, unless the owner wants the change now. Nothing new can start until the project is in `build` again; tickets under way carry on. In `breakdown`, `release` or `done`, go back at once.
-3. Run `cont phase specs </dev/null`. This clears the approvals of the specs, the board and the release. Commit the board. Do Draft as a revision, and Approve. Then re-plan with `cont:cont-breakdown`.
+1. Ask the owner at the next stop, or now if they are here. Until then, and until the re-plan is approved, one rule holds: **tickets that do not reference the sections being changed carry on; tickets that do are blocked until the re-plan is approved, or the owner refuses the change.** For each `todo` ticket that does:
 
-If the owner decides against the change, set its last line to `Status: refused <date>`, write their answer in it, commit it, and unblock the ticket.
+   ```
+   cont move <ID> blocked --reason "held: spec change <change request file name>" </dev/null
+   ```
+
+   `cont next` then leaves it out, and the planner can still revise or drop it. A ticket references a section if its `spec_refs` name that heading, or one that the section sits under. Hold a new ticket in the same way if it references one.
+2. Once they have decided, go back to the specs. In `build`, wait until `cont next --json` returns nothing and `active` is empty, unless the owner wants the change now. Nothing new can start until the project is in `build` again; tickets under way carry on. In `breakdown`, `release` or `done`, go back at once.
+3. Run `cont phase specs </dev/null`. This clears the approvals of the specs, the board and the release. Commit the board. Do Draft as a revision, and Approve. Then re-plan with `cont:cont-breakdown`, which unblocks the held tickets once the owner has approved the board.
+
+If the owner decides against the change, set its last line to `Status: refused <date>`, write their answer in it, and commit it. Unblock every ticket held for it, and the ticket that raised it, with `cont unblock <ID> </dev/null`.
 
 **How it is built** (the technical spec only): you may decide.
 
@@ -86,7 +92,13 @@ Use the first when the headings are the same. Use the second when a heading move
 - `todo`, or blocked before it was started: clear it. If the ticket is no longer right as written, revise it with `cont edit`.
 - `in_progress` or `changes_requested`: tell its builder what changed, and clear it.
 - Blocked after it was started: clear it now, and give the builder the new text when you unblock the ticket.
-- `in_review`, `integrating` or `verified`: if the work no longer matches the spec, first make a ticket for the difference, with `--deps <ID>`. Then clear it.
+- `in_review` with no review of this round yet: let the reviewer report first, because the review is recorded against the references the ticket has at that moment. Then clear it. After a fail, give the builder the new text with the findings. After a pass, do as in the next line.
+- `in_review` with a pass, `integrating` or `verified`: clear it. The pass is then stale, and the script refuses to take the ticket on until it has been reviewed again. Send it back, and give the builder the new text as a fix, with the words "the spec changed":
+
+  ```
+  cont move <ID> changes_requested --reason "spec references changed" </dev/null
+  cont move <ID> in_progress </dev/null
+  ```
 
 Finished tickets are not listed. If finished work no longer matches the new text, make a ticket for the difference.
 

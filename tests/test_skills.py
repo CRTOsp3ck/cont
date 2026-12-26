@@ -99,6 +99,16 @@ class SkillsTest(unittest.TestCase):
             with self.subTest(path=path.relative_to(REPO)):
                 self.assertIn(rule, path.read_text(encoding="utf-8"))
 
+    def test_held_tickets_are_blocked_the_same_way_in_both_skills(self):
+        command = 'cont move <ID> blocked --reason "held: spec change <change request file name>"'
+        for name in ("cont-specs", "cont-ticket"):
+            with self.subTest(skill=name):
+                self.assertIn(command, skill_path(name).read_text(encoding="utf-8"))
+
+    def test_stop_message_tells_the_kinds_of_blocked_ticket_apart(self):
+        text = skill_path("cont").read_text(encoding="utf-8").partition("## Stopping")[2]
+        self.assertLess(text.index("`needs owner:`"), text.index("`held:`"))
+
     def test_no_text_is_quoted_with_a_heredoc_inside_a_substitution(self):
         # The bash 3.2 that macOS ships cannot parse quotes in one.
         for path in (*map(skill_path, SKILLS), *sorted((REPO / "agents").glob("*.md"))):

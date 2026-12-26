@@ -26,7 +26,7 @@ Give a builder:
 - the ticket id and the path of the ticket file
 - the worktree path and the name of the main branch
 - the spec files and headings in `spec_refs`, and the folder `<root>/standards/`
-- for a fix, what sent it back: the path of the review file, the log paths of the gates that failed, the words "merge conflict with <main>", or "uncommitted changes" with the message that named them
+- for a fix, what sent it back: the path of the review file, the log paths of the gates that failed, the words "merge conflict with <main>", "uncommitted changes" with the message that named them, or "the spec changed" with the headings that changed
 - the install rule, below
 - for a ticket somebody else began: that earlier work is on the branch, and perhaps uncommitted in the worktree, and that it must carry on from there
 
@@ -43,7 +43,7 @@ Give a reviewer:
 
 Never give a reviewer the builder's report.
 
-The install rule, word for word: "Install project dependencies only from the project's own manifest or lock file, and only inside the worktree. Do not install anything system-wide or global, or a dependency that the approved technical spec does not name. If you need one, stop and report exactly what is needed, where it comes from and why."
+The install rule, word for word: "Install project dependencies only from the project's own manifest or lock file, and only inside the worktree. Do not install anything system-wide or global, or a dependency that the approved technical spec does not name. If you need one, stop and report exactly what is needed, the command that installs it, its source, its size if you know it, and why."
 
 ## Resume
 
@@ -60,11 +60,12 @@ When you start, look at `active` in `cont status --json`. If you have no agent o
 The builder's job depends on `review_round` in the ticket's header:
 
 - 0: the job is **build**.
-- 1 or more: the job is **fix**. Give the first of these that fits:
-  1. The latest `<root>/reviews/<ID>/round-<N>.md` has `verdict: fail`: its path.
-  2. The latest review passed, and the Log has a line `changes_requested from ...`: the last such line. If it is about the integration gates, add the `log` paths from `<root>/reviews/<ID>/round-<N>.integration.checks.json`, which are relative to `<root>`.
-  3. `<root>/reviews/<ID>/round-<N>.lane.checks.json` has `"ok": false`: its `log` paths.
-  4. None: tell it that earlier fixes are on the branch, and that it must check them, finish them and hand over.
+- 1 or more: the job is **fix**. `<N>` is `review_round`: look only at the files of that round, in `<root>/reviews/<ID>/`, and never at an older one. Check in this order, and give the builder everything that fits:
+  1. `round-<N>.lane.checks.json` has `"ok": false`: its `log` paths, which are relative to `<root>`.
+  2. `round-<N>.md` has `verdict: fail`: its path.
+  3. `round-<N>.md` has `verdict: pass`, and the Log has a line `changes_requested from ...` dated no earlier than `ran_at` in `round-<N>.lane.checks.json`: that line. If it is about the integration gates, add the `log` paths from `round-<N>.integration.checks.json`.
+  4. The Log has a line dated no earlier than that `ran_at` that starts `restamped:`, or starts `edited:` and names `spec`: the words "the spec changed", with the headings in `spec_refs`.
+  5. Nothing fits: tell it that earlier fixes are on the branch, and that it must check them, finish them and hand over.
 
 A ticket that you unblock goes through the same table and list.
 
@@ -76,12 +77,11 @@ Commit the board after every step that changes a status.
 
 ### 1. Start what is ready
 
-Run `cont next --json </dev/null`. All the tickets it returns can run side by side. Leave out two kinds:
+Run `cont next --json </dev/null`. All the tickets it returns can run side by side. Tickets held by a spec change are blocked, so it never returns them (see Spec conflicts).
 
-- **Held by a spec change.** Tickets that do not reference the sections being changed carry on; tickets that do are not started until the re-plan is approved. The sections are in the open change requests about what the product does (`cont:cont-specs`, Change an approved spec). When only held tickets are left to start, follow that section.
-- **Over the run limit.** If `run_limit` in `<root>/project.md` is above 0, start or unblock a ticket only while the number merged in this run plus the number under `active` is below it. The number merged is `done` under `counts` minus the number in `<top>/.cont/run-start`. Blocked tickets do not count.
+If `run_limit` in `<root>/project.md` is above 0, start or unblock a ticket only while the number merged in this run plus the number under `active` is below it. The number merged is `done` under `counts` minus the number in `<top>/.cont/run-start`. Blocked tickets do not count.
 
-For each of the others:
+For each ticket you start:
 
 ```
 cont worktree <ID> </dev/null
@@ -123,6 +123,7 @@ Run `cont move <ID> integrating </dev/null`. Minor findings do not hold a pass b
 - Refused because the integration lane is full: leave it in `in_review` and try again after the next status change.
 - Refused because it needs a passing lane check, or the check is not of the tip: run `cont check <ID> --cwd <worktree> </dev/null` yourself. If it passes, make the move again. If gates fail, make the two moves of step 3 and give the builder the `log=` paths it printed. If it is refused because of uncommitted changes, have the builder commit or ignore those files; the code has then changed after the review, which is the next case.
 - Refused because the code changed after the review: make the two moves of step 3, then `cont move <ID> in_review </dev/null`, and start a fresh reviewer for the new round. The builder has nothing to do. This uses up a round, so the move can be refused, as in step 2.
+- Refused because the spec references changed after the review: the pass no longer counts. Make the two moves of step 3, and give the ticket to the same builder as a fix, with the words "the spec changed" and the headings that changed. It goes through review again.
 
 ### 5. Integrate
 
@@ -140,7 +141,8 @@ Gates can take longer than a shell call may last. Run the check in the backgroun
 - **Git refuses to start the merge** because of uncommitted or untracked files: send the ticket back with the reason `uncommitted changes: <the paths git names>`. Do not clean them up yourself.
 - **The check says `gates failed`:** send it back with the reason `integration gates failed`. Give the builder the path after `log=` on the line of each failed gate.
 - **The check refuses because of uncommitted changes, or because the checkout changed during the run:** send it back with that message as the reason. Do not clean up the files yourself.
-- **The move to `verified` is refused:** do what the message says.
+- **The move to `verified` is refused because the spec references changed after the review:** send it back with the reason `spec references changed`, and give the builder "the spec changed" with the headings that changed.
+- **The move to `verified` is refused for another reason:** do what the message says.
 
 To send a ticket back:
 
@@ -157,7 +159,7 @@ Commit the board first. Then run `cont merge <ID> </dev/null`. This is the only 
 
 - Success: run `cont worktree <ID> --remove </dev/null` and commit the board. If the removal is refused, leave the worktree and carry on. Keep the branch.
 - Refused because `<main>` moved: `cont move <ID> integrating </dev/null`, then step 5 again.
-- Refused because the branch changed after verification: send it back, as in step 5.
+- Refused because the branch changed after verification, or because the spec references changed after the review: send it back, as in step 5.
 - Refused because `<top>` is not on `<main>`, a merge is in progress there, or git would overwrite changes: these are the owner's files. Do not stash or discard them. Tell the owner, and stop if nothing else can go on.
 
 If the ticket was a spike, read its findings file under `<root>/specs/decisions/`, now on the main branch, and create the tickets it proposes with `cont new`, under the epics concerned. If they change what was planned, re-plan with `cont:cont-breakdown` instead.
@@ -171,9 +173,16 @@ After every report and every status change, go back to step 1 and start whatever
 
 ## Spec conflicts
 
-1. `cont move <ID> blocked --reason "$text" </dev/null`, with the text `spec: <the question>`. If the question is about a dependency that the technical spec does not name, see Installs as well.
-2. Follow `cont:cont-specs`, Change an approved spec: write the change request, and see who decides. Tickets that do not reference the sections being changed carry on; tickets that do are not started until the re-plan is approved.
-3. When it is settled, unblock the ticket, as below, and tell the builder the answer and where it is written.
+1. `cont move <ID> blocked --reason "$text" </dev/null`, with the text `spec: <the question>`. If the question is about a dependency that the technical spec does not name, follow Installs instead.
+2. Follow `cont:cont-specs`, Change an approved spec: write the change request, and see who decides.
+3. If the owner decides, hold the `todo` tickets that the change affects: tickets that do not reference the sections being changed carry on; tickets that do are blocked until the re-plan is approved, or the owner refuses the change. For each one:
+
+   ```
+   cont move <ID> blocked --reason "held: spec change <change request file name>" </dev/null
+   ```
+
+   A ticket references a section if its `spec_refs` name that heading, or one that the section sits under. Hold a new ticket in the same way if it references one.
+4. When it is settled, unblock the ticket, as below, and tell the builder the answer and where it is written.
 
 ## Another path
 
@@ -184,11 +193,19 @@ cont edit <ID> --touches <old paths>,<new path> </dev/null
 ```
 
 - Success: tell the same builder to carry on.
-- Refused because the paths overlap those of another ticket: block this one with the text `needs <path>, held by <the other ID>`. When the other is `done` or `dropped`, run the edit again, then unblock this one. Run `git -C <worktree> merge --no-edit <main>`, so that the builder starts from the other ticket's work. If that conflicts, run `git -C <worktree> merge --abort` and give the builder the words "merge conflict with <main>".
+- Refused because the paths overlap those of another ticket: block this one with the text `needs <path>, held by <the other ID>`. When the other is `done` or `dropped`, run the edit again, then unblock this one. The builder needs the other ticket's work, so run `git -C <worktree> merge --no-edit <main>`:
+  - It works: give the builder the job it had, as in Resume, and tell it to carry on from where it stopped.
+  - It conflicts: run `git -C <worktree> merge --abort`. Then do as in the next line.
+  - Git refuses to start it, because of uncommitted work: change nothing. Give the builder the job it had, with the words "merge <main> first". It commits its work, merges, and then carries on with the job. This is not a "merge conflict" fix, which would leave the ticket half built.
 
 ## Installs
 
-When a builder or a reviewer needs something the install rule does not allow, block the ticket with what is needed as the reason. This is the consent stop in `cont:cont`: start nothing new, let the tickets under way finish, then ask the owner, with the source and the size. After a yes, install it if it belongs on the machine; if it is a project dependency, have it written into the technical spec (`cont:cont-specs`, How it is built). Then unblock the ticket. After a no, tell the owner what cannot be built without it.
+When a builder or a reviewer needs something the install rule does not allow, or something that costs money, install nothing. Block the ticket and carry on with every other one:
+
+1. `cont move <ID> blocked --reason "$text" </dev/null`, with the text `needs owner: install <what>, <source>, <size if known>`, or `needs owner: spend <amount> on <what>`.
+2. `cont note <ID> "$text" </dev/null`, with the text `on a yes: <the exact command>`, so that a later session still has it.
+
+The owner sees it in the next stop message. After a yes to that ticket: if it is a project dependency, first write it into the technical spec (`cont:cont-specs`, How it is built), and the builder installs it. Otherwise run the command yourself. Then unblock the ticket. After a no, tell the owner what cannot be built without it.
 
 ## Blocked tickets
 
@@ -197,6 +214,8 @@ A blocked ticket goes back to the status it had with `cont unblock <ID> </dev/nu
 Look at every blocked ticket when you start, and again before you stop because nothing is ready:
 
 - **Its cause is gone,** for example because the spec question is answered: unblock it.
+- **It starts with `held:`:** leave it. It is unblocked when the re-plan is approved, or when the owner refuses the change.
+- **It starts with `needs owner:`:** leave it until the owner has said yes or no. See Installs.
 - **It waits for a path another ticket holds:** see Another path.
 - **Its review rounds are used up:** only the owner can grant more. Tell them the open findings at the next stop. On their yes to that ticket, run `cont unblock <ID> --rounds <N> </dev/null`. If the builder has already fixed the last findings, go to step 2 and submit it.
 - **Anything else** is for the owner, at the next stop.
@@ -207,7 +226,7 @@ A ticket that is `todo` and no longer wanted is retired with `cont drop <ID> --r
 
 A ticket where work has started can be given up only when the owner said in chat, in this session, to abandon that ticket. Otherwise it holds up its milestone for ever, so ask at the next stop.
 
-1. Stop its agent, if one is at work.
+1. Stop its agent, if one is at work. Run `cont worktree <ID> </dev/null` and keep the path: it is refused once the ticket is dropped.
 2. `cont drop <ID> --reason "$text" --abandon </dev/null`. If it is refused because other tickets depend on it, change their deps with `cont edit` or drop them first.
 3. If `git -C <worktree> status --short` prints anything, keep the unfinished work on the ticket's own branch. Never discard it:
 
