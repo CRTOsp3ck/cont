@@ -3,8 +3,8 @@ Verdict: pass | fail
 
 ## Findings
 
-<!-- One per line, worst first, or "None." Severity is blocker, major or minor. With no exact line, use line 1. -->
-- path:line | severity | what is wrong
+<!-- One per numbered line, worst first, or "None." Severity is blocker, major or minor. With no exact line, use line 1. -->
+1. path:line | severity | what is wrong
 
 ## Commands run
 
@@ -14,4 +14,4 @@ Verdict: pass | fail
 ## Earlier findings
 
 <!-- Round 2 and later: one line for each finding of every earlier round. Leave this section out in round 1. -->
-- round N, path:line | fixed or not fixed | how you know
+- r<round> finding <n>, path:line | fixed, not fixed, withdrawn or upheld | how you know

@@ -38,6 +38,12 @@ class GenericPackTest(unittest.TestCase):
                 self.assertTrue((PACK / name).is_file(), f"{name} is missing")
                 self.assertTrue((PACK / name).read_text(encoding="utf-8").strip())
 
+    def test_review_template_has_its_headings(self):
+        # The reviewer agent is told to follow it, but the manifest does not name it.
+        lines = (PACK / "templates/review.md").read_text(encoding="utf-8").splitlines()
+        headings = [line for line in lines if line.startswith("#")]
+        self.assertEqual(headings, ["## Findings", "## Commands run", "## Earlier findings"])
+
     def test_ticket_with_empty_stdin_gets_the_template(self):
         repo = make_project()
         ticket_id = add_ticket(repo)

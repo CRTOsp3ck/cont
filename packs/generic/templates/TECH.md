@@ -20,3 +20,6 @@
 
 ## Risks
 <!-- What could go wrong, how likely it is, and what we will do about it. -->
+
+## Open questions
+<!-- What only the owner can answer. Remove a question once its answer is written into the section it affects. -->

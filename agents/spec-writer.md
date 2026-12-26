@@ -29,7 +29,7 @@ You write the specs that everything else in the project is built from. Planners 
 
 ## Open questions
 
-Never write an invented answer into a spec as if it were decided. Put the question under Open questions in the spec and at the top of your report. Make each one easy to answer: what you need to know, the choices, the one you would pick, and what it affects.
+Never write an invented answer into a spec as if it were decided. Put the question under Open questions in the spec file it affects, and at the top of your report. Make each one easy to answer: what you need to know, the choices, the one you would pick, and what it affects.
 
 When an answer arrives, write it into the section it affects and remove the question.
 

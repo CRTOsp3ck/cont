@@ -38,7 +38,7 @@ spec section. Counting several files at once is left to a later ticket.
 ## Acceptance
 
 - [ ] `python3 -m unittest tests.test_count` passes and covers empty text and repeated spaces.
-- [ ] `printf 'a  b\n' > /tmp/two.txt && python3 -m src.count words /tmp/two.txt` prints `2`.
+- [ ] `printf 'a  b\n' | python3 -m src.count words /dev/stdin` prints `2`.
 
 ## Log
 EOF
@@ -64,7 +64,7 @@ Always give a ticket its body on a heredoc with `'EOF'` in quotes, as above, so 
 - **Touches.** List every path the ticket will create or change, including tests, shared config and lock files. Write plain path prefixes from the top of the repository: no wildcards, no absolute paths, no `..`. `src/auth` covers everything in that folder. Never leave it out, because it is what keeps parallel builders apart.
 - **Overlap.** Tickets that may run in parallel must not overlap in touches. If two must change the same file, make one depend on the other.
 - **Description.** Say what to do, why, and what is left out. Point at the spec instead of copying it.
-- **Acceptance.** Every line is a command to run or an exact check to make, with the result that means it passed. "Works well" is not a check.
+- **Acceptance.** Every line is a command to run or an exact check to make, with the result that means it passed. "Works well" is not a check. Commands run from the top of the repository. If one needs a scratch file, use `mktemp` or a pipe, never a fixed path, because agents work side by side.
 
 If the specs do not say enough to write a ticket, do not guess. List the gap in your report, and plan the rest.
 
