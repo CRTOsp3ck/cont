@@ -15,10 +15,15 @@ from contlib.store import Item, Project, Refused
 # Stage to the ticket status a recorded check needs.
 STAGES = {"lane": "in_review", "integration": "integrating"}
 TIMED_OUT = 124  # the exit value of `timeout`
+CHANGED = "checkout changed during the run"
+REMEDY = "commit the files or add them to .gitignore"
 
 
 def run_checks(project: Project, item: Item, stage: str, cwd: Path, record: bool) -> dict:
     """Run every gate of the stage in `cwd`. With `record`, keep the result under reviews/.
+
+    Without it, a checkout that a recorded check would not accept only adds a
+    `warning` to the result.
 
     No lock is held while gates run, because they can take minutes; the caller must
     not hold it either. A recorded run needs a clean checkout, and takes the lock to
@@ -40,11 +45,11 @@ def run_checks(project: Project, item: Item, stage: str, cwd: Path, record: bool
         raise store.BadUsage(f"{item.path}: `review_round` must be a whole number")
     commit = _head(cwd)
 
+    dirty = _dirty_paths(project, cwd)
+    if record and dirty:
+        raise Refused(f"uncommitted changes in {cwd}: {_first_few(dirty)}; {REMEDY}")
+
     if record:
-        dirty = _dirty_paths(project, cwd)
-        if dirty:
-            shown = ", ".join(dirty[:5]) + (", ..." if len(dirty) > 5 else "")
-            raise Refused(f"uncommitted changes in {cwd}: {shown}")
         # An earlier result must not stand for a run that is interrupted.
         _record_path(project, item.id, round_no, stage).unlink(missing_ok=True)
         logs = project.reviews / item.id / "logs"
@@ -70,10 +75,19 @@ def run_checks(project: Project, item: Item, stage: str, cwd: Path, record: bool
         "ran_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "results": results,
     }
+    moved = _head(cwd) != commit
+    changed = _dirty_paths(project, cwd)
     if record:
-        if _head(cwd) != commit or _dirty_paths(project, cwd):
-            outcome.update(ok=False, error="checkout changed during the run")
+        if moved or changed:
+            outcome.update(ok=False, error=f"{CHANGED}; {REMEDY}")
         _write_record(project, item, outcome)
+    elif dirty:
+        outcome["warning"] = (
+            f"a recorded check would be refused, uncommitted changes: {_first_few(dirty)}"
+        )
+    elif moved or changed:
+        paths = (["HEAD moved"] if moved else []) + changed
+        outcome["warning"] = f"a recorded check would fail, {CHANGED}: {_first_few(paths)}"
     return outcome
 
 
@@ -111,6 +125,10 @@ def _head(cwd: Path) -> str:
     if result.returncode != 0:
         raise Refused(f"{cwd} is not inside a git checkout with a commit")
     return result.stdout.strip()
+
+
+def _first_few(paths: list[str]) -> str:
+    return ", ".join(paths[:5]) + (", ..." if len(paths) > 5 else "")
 
 
 def _dirty_paths(project: Project, cwd: Path) -> list[str]:

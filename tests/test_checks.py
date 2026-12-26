@@ -227,10 +227,12 @@ class CheckTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertTrue(result.stderr.startswith("refused:"), result.stderr)
                 self.assertIn(name, result.stderr)
+                self.assertTrue(
+                    result.stderr.endswith("; commit the files or add them to .gitignore\n"),
+                    result.stderr,
+                )
                 self.assertFalse((self.outside / "ran").exists())
                 self.assertFalse(self.reviews.exists())
-                self.assertEqual(self.check("--no-record").returncode, 0)
-                (self.outside / "ran").unlink()
                 self.commit()
 
     def test_ignored_board_and_review_files_do_not_make_a_checkout_dirty(self):
@@ -253,12 +255,47 @@ class CheckTest(unittest.TestCase):
                 self.gates(gate("change", cmd))
                 result = self.check()
                 self.assertEqual(result.returncode, 1)
-                self.assertEqual(result.stderr, "refused: checkout changed during the run\n")
+                note = "checkout changed during the run; commit the files or add them to .gitignore"
+                self.assertEqual(result.stderr, f"refused: {note}\n")
                 self.assertEqual(len(result.stdout.splitlines()), 1)
                 record = self.record()
                 self.assertEqual(
-                    (record["ok"], record["error"]), (False, "checkout changed during the run")
+                    (record["ok"], record["error"]), (False, note)
                 )
+
+    def dry_run(self):
+        result = self.check("--no-record")
+        for line in result.stdout.splitlines():
+            log = Path(line.split(" log=", 1)[1])
+            self.addCleanup(shutil.rmtree, log.parent, ignore_errors=True)
+        return result
+
+    def test_no_record_warns_of_a_dirty_checkout(self):
+        self.gates(gate("one", "true"))
+        (self.top / "untracked_src").write_text("x")
+        result = self.dry_run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+        self.assertTrue(
+            result.stderr.startswith("warning: a recorded check would be refused"), result.stderr
+        )
+        self.assertIn("untracked_src", result.stderr)
+
+    def test_no_record_warns_of_a_checkout_changed_during_the_run(self):
+        changes = {
+            "made-by-gate": "touch made-by-gate",
+            "HEAD moved": "git commit -q --allow-empty -m during",
+        }
+        for shown, cmd in changes.items():
+            with self.subTest(shown):
+                self.gates(gate("change", cmd))
+                result = self.dry_run()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(result.stderr.splitlines()), 1, result.stderr)
+                self.assertTrue(
+                    result.stderr.startswith("warning: a recorded check would fail"), result.stderr
+                )
+                self.assertIn(shown, result.stderr)
 
     def test_ticket_that_moved_on_gets_no_record(self):
         path = next((self.top / "docs/board/tickets").glob(f"{self.ticket}*.md"))

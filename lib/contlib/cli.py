@@ -140,6 +140,8 @@ def _check(args: argparse.Namespace) -> int:
         if args.no_record:  # there is no record to say where the output went
             line += f" log={result['log']}"
         print(" ".join(line.splitlines()))
+    if "warning" in outcome:
+        print(" ".join(f"warning: {outcome['warning']}".splitlines()), file=sys.stderr)
     if "error" in outcome:
         raise store.Refused(outcome["error"])
     if not outcome["ok"]:
