@@ -28,11 +28,11 @@
     {
       "name": "git",
       "group": "base",
-      "check": "git --version",
+      "check": "git --version | python3 -I -c \"import re, sys; m = re.search('([0-9]+)[.]([0-9]+)', sys.stdin.read()); sys.exit(not m or (int(m[1]), int(m[2])) < (2, 38))\"",
       "install": null,
       "source": "https://git-scm.com",
       "size": "about 50 MB",
-      "manual": "Install git from git-scm.com or with the system package manager."
+      "manual": "Install git 2.38 or later from git-scm.com or with the system package manager."
     }
   ],
   "standards": [

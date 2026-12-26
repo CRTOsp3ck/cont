@@ -53,6 +53,7 @@ def run_checks(project: Project, item: Item, stage: str, cwd: Path, record: bool
         _record_path(project, item.id, round_no, stage).unlink(missing_ok=True)
         logs = project.reviews / item.id / "logs"
         logs.mkdir(parents=True, exist_ok=True)
+        store.ignore_review_logs(project)
         prefix = f"round-{round_no}-{stage}-"
     else:
         logs = Path(tempfile.mkdtemp(prefix="cont-check-"))

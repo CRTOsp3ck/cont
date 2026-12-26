@@ -32,6 +32,8 @@ KINDS = {
     "bug": ("tickets", "BUG", 4),
     "spike": ("tickets", "SPK", 4),
 }
+# Gate logs can be large and only matter for the round in hand, so they stay out of git.
+_REVIEWS_IGNORE = "logs/\n*.tmp\n"
 _LIST_KEYS = ("deps", "touches", "spec_refs", "past_builders")
 
 _EMPTY_FOLDERS = (
@@ -233,6 +235,13 @@ def load_ticket(project: Project, ticket_id: str) -> Item | None:
     return None
 
 
+def ignore_review_logs(project: Project) -> None:
+    """Keep gate logs out of git. A project set up by an older version lacks the file."""
+    path = project.reviews / ".gitignore"
+    if not path.exists():
+        write_atomic(path, _REVIEWS_IGNORE)
+
+
 def save_item(project: Project, item: Item) -> None:
     write_atomic(item.path, frontmatter.dump(item.meta, item.body))
 
@@ -305,7 +314,8 @@ def _skeleton(pack_dir: Path) -> dict[str, str]:
         "project.md": frontmatter.dump(header, "This file is managed by cont.\n"),
         "brief.md": "# Brief\n",
         "pack.json": (pack_dir / "pack.json").read_text(encoding="utf-8"),
-        "board/.gitignore": ".lock\n",
+        "board/.gitignore": ".lock\n*.tmp\n",
+        "reviews/.gitignore": _REVIEWS_IGNORE,
         "board/BOARD.md": "# Board\n",
         "assets/manifest.md": "# Asset manifest\n",
     }

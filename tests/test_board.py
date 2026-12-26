@@ -310,6 +310,33 @@ class PhaseTests(BoardCase):
         self.ok("phase", "release")
 
 
+class SetTests(BoardCase):
+    def test_both_limits_can_be_set(self) -> None:
+        before = self.meta()
+        for key, value in (("max_parallel", 1), ("run_limit", 5), ("run_limit", 0)):
+            self.ok("set", key, str(value))
+            self.assertEqual(self.meta(), {**before, "max_parallel": 1, key: value})
+
+    def test_the_limit_takes_hold(self) -> None:
+        first, second = add_ticket(self.top), add_ticket(self.top)
+        set_project(self.top, phase="build")
+        self.ok("set", "max_parallel", "1")
+        self.ok("claim", first, "--builder", "b1")
+        self.assertIn("max_parallel is 1", self.refused("claim", second, "--builder", "b2"))
+
+    def test_other_keys_and_values_are_refused(self) -> None:
+        before = self.meta()
+        for key in ("phase", "gate_specs", "milestone", "groups", "pack", "nonsense", ""):
+            self.assertIn("max_parallel, run_limit", self.refused("set", key, "1"))
+        for key, value in (
+            ("max_parallel", "0"), ("max_parallel", "-1"), ("max_parallel", "two"),
+            ("max_parallel", "1.5"), ("max_parallel", ""), ("run_limit", "-1"),
+            ("run_limit", "none"),
+        ):
+            self.assertIn(key, self.refused("set", key, value))
+        self.assertEqual(self.meta(), before)
+
+
 class MilestoneTests(BoardCase):
     def test_milestone_switch_needs_gate(self) -> None:
         first, tid = self.milestone("Alpha")

@@ -270,13 +270,14 @@ COMMANDS["review"] = _review
 
 def _worktree(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
-    if args.remove:  # open to every ticket, so none is read
+    if args.remove:  # cleaning up must work even when the ticket is gone, so none is read
         gitops.remove_worktree(project, args.id)
         return 0
     with store.board_lock(project):
         item = store.load_ticket(project, args.id)
-    if item is not None:
-        rules.require_not_dropped(item)
+    if item is None:
+        raise store.Refused(f"no ticket with id {args.id}")
+    rules.require_not_dropped(item)
     print(gitops.ensure_worktree(project, args.id))
     return 0
 
@@ -381,6 +382,16 @@ def _milestone(args: argparse.Namespace) -> int:
 COMMANDS["milestone"] = _milestone
 
 
+def _set(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    with store.board_lock(project):  # BOARD.md shows neither limit
+        phases.set_limit(project, args.key, args.value)
+    return 0
+
+
+COMMANDS["set"] = _set
+
+
 def _add_new_arguments(parser: argparse.ArgumentParser) -> None:
     kinds = parser.add_subparsers(dest="kind", metavar="KIND", required=True)
     for kind in store.KINDS:
@@ -441,6 +452,8 @@ def build_parser() -> argparse.ArgumentParser:
     commands["gate"].add_argument("name", metavar="NAME")
     commands["phase"].add_argument("name", nargs="?", metavar="NAME")
     commands["milestone"].add_argument("id", metavar="INI-ID")
+    commands["set"].add_argument("key", metavar="KEY", help="max_parallel or run_limit")
+    commands["set"].add_argument("value", metavar="VALUE", help="a whole number")
     _add_new_arguments(commands["new"])
     _add_replan_arguments(commands["edit"], commands["drop"])
     commands["restamp"].add_argument("id", metavar="ID")

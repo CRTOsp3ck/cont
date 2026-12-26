@@ -6,13 +6,14 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 from contlib import items, store
-from helpers import CONT, GIT_ENV, add_ticket, cont, make_project
+from helpers import CONT, GIT_ENV, add_ticket, cont, make_project, set_status
 
 SPEC = "PRODUCT.md#feature-one"
 
@@ -240,10 +241,36 @@ class NewTest(Case):
         self.ok(repo, "new", "bug", "--title", "B", "--parent", "EPC-001", "--lane", "code",
                 "--touches", "src/..hidden,./lib")
 
+    def test_ten_at_once_get_ten_ids(self):
+        repo = make_project()
+        add_ticket(repo)
+        results = []
+
+        def add(number: int) -> None:
+            results.append(cont(
+                repo, "new", "bug", "--title", f"Bug {number}", "--parent", "EPC-001",
+                "--lane", "code", "--touches", f"lib/{number}",
+            ))
+
+        writers = [threading.Thread(target=add, args=(number,)) for number in range(10)]
+        for writer in writers:
+            writer.start()
+        for writer in writers:
+            writer.join()
+        self.assertEqual({(r.returncode, r.stderr) for r in results}, {(0, "")})
+        self.assertEqual(
+            sorted(r.stdout.strip() for r in results),
+            [f"BUG-{number:04d}" for number in range(1, 11)],
+        )
+        self.assertEqual(self.ok(repo, "validate"), "")
+
     def test_bug_needs_no_spec(self):
         repo = make_project()
         add_ticket(repo)
-        self.ok(repo, "new", "bug", "--title", "B", "--parent", "EPC-001", "--lane", "code")
+        self.ok(
+            repo, "new", "bug", "--title", "B", "--parent", "EPC-001", "--lane", "code",
+            "--touches", "lib",
+        )
         self.assertEqual(header(repo, "BUG-0001")["spec_refs"], [])
         self.ok(repo, "validate")
 
@@ -323,6 +350,7 @@ class ValidateTest(Case):
             ("unknown-dep", "TSK-0001", "TSK-0001", r"deps: \[\]", "deps: [TSK-0009]"),
             ("unknown-lane", "TSK-0001", "TSK-0001", "lane: code", "lane: art"),
             ("no-spec-ref", "TSK-0001", "TSK-0001", "spec_refs: .*", "spec_refs: []"),
+            ("no-touches", "TSK-0001", "TSK-0001", "touches: .*", "touches: []"),
             ("missing-spec-section", "TSK-0001", "TSK-0001", "spec_refs: .*",
              "spec_refs: [PRODUCT.md#gone@00000000]"),
             ("stale-spec-ref", "TSK-0001", "TSK-0001", "spec_refs: .*",
@@ -336,6 +364,15 @@ class ValidateTest(Case):
                 lines = self.findings(repo)
                 self.assertEqual(len(lines), 1, lines)
                 self.assertFinding(lines, code, reported)
+
+    def test_no_touches_is_not_held_against_finished_tickets(self):
+        repo = make_project()
+        for kind in ("task", "bug", "spike"):
+            ticket = add_ticket(repo, kind=kind, touches="")
+            self.assertFinding(self.findings(repo), "no-touches", ticket)
+            for status in ("done", "dropped"):
+                set_status(repo, ticket, status)
+                self.assertEqual(self.ok(repo, "validate"), "")
 
     def test_duplicate_id(self):
         repo = make_project()

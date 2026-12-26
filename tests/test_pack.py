@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
 from contlib import pack, store
-from helpers import cont, make_project
+from helpers import add_ticket, cont, make_project, set_gates, set_status
 
 GENERIC = Path(__file__).resolve().parent.parent / "packs" / "generic" / "pack.json"
 
@@ -74,6 +74,20 @@ class LoadPackTest(unittest.TestCase):
                         data["integration_gates"] = [gate]
                     self.assertRejected(data, "timeout")
 
+    def test_load_rejects_blank_commands(self):
+        for blank in ("", "  \n\t"):
+            with self.subTest(blank=blank):
+                gate = {"name": "unit", "cmd": blank, "timeout": 5}
+                data = self.manifest()
+                data["gates"]["code"] = [gate]
+                self.assertRejected(data, "gates.code[0].cmd (gate `unit`) is blank")
+                data = self.manifest()
+                data["integration_gates"] = [gate]
+                self.assertRejected(data, "integration_gates[0].cmd (gate `unit`) is blank")
+                data = self.manifest()
+                data["prerequisites"][0]["check"] = blank
+                self.assertRejected(data, "prerequisites[0].check (prerequisite `git`) is blank")
+
     def test_load_rejects_wrong_shape(self):
         cases = {
             "name": 1,
@@ -117,6 +131,23 @@ class BrokenProjectPackTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn(str(repo / "docs/pack.json"), result.stderr)
         self.assertIn("missing key", result.stderr)
+
+    def test_blank_gate_stops_every_command_and_records_nothing(self):
+        repo = make_project()
+        ticket = add_ticket(repo)
+        set_status(repo, ticket, "in_review")
+        set_gates(repo, "code", [{"name": "tests", "cmd": " ", "timeout": 5}])
+        for args in (
+            ("status",), ("doctor",), ("validate",), ("next",), ("phase", "specs"),
+            ("note", ticket, "x"), ("move", ticket, "integrating"), ("check", ticket),
+            ("check", ticket, "--no-record"),
+        ):
+            with self.subTest(args=args):
+                result = cont(repo, *args)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(str(repo / "docs/pack.json"), result.stderr)
+                self.assertIn("gate `tests`", result.stderr)
+        self.assertFalse((repo / "docs/reviews" / ticket).exists())
 
 
 if __name__ == "__main__":

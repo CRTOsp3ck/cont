@@ -1,4 +1,4 @@
-"""Owner gates, the project's phases and its milestones.
+"""Owner gates, the project's phases, its milestones and its limits.
 
 Every function that changes the project edits the board, so the caller must hold
 `store.board_lock` and must have loaded `items` inside it.
@@ -22,6 +22,8 @@ _UNDONE_BY = {
 # Each gate and the phase it is approved in.
 _GATE_PHASES = {"specs": "specs", "board": "breakdown", "release": "release"}
 _MILESTONE_GATE = "milestone-"
+# Each limit in project.md that can be set, and the lowest value it takes.
+_LIMITS = {"max_parallel": 1, "run_limit": 0}
 
 
 def approve_gate(project: Project, items: dict[str, Item], name: str) -> None:
@@ -113,6 +115,17 @@ def set_milestone(project: Project, items: dict[str, Item], initiative_id: str) 
             raise Refused(f"milestone {current} still has {', '.join(unfinished)} to finish")
         _require_gates(project, [_MILESTONE_GATE + current])
     project.meta["milestone"] = initiative_id
+    store.save_project_meta(project)
+
+
+def set_limit(project: Project, key: str, value: str) -> None:
+    """Change one of the project's limits. Nothing else in project.md is set this way."""
+    if key not in _LIMITS:
+        raise Refused(f"`{key}` cannot be set; the keys are {', '.join(_LIMITS)}")
+    lowest = _LIMITS[key]
+    if not value.isdecimal() or int(value) < lowest:
+        raise Refused(f"{key} must be a whole number, {lowest} or more: {value}")
+    project.meta[key] = int(value)
     store.save_project_meta(project)
 
 

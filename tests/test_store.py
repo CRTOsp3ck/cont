@@ -30,6 +30,7 @@ FILES = [
     "docs/board/epics/.gitkeep",
     "docs/board/tickets/.gitkeep",
     "docs/board/BOARD.md",
+    "docs/reviews/.gitignore",
     "docs/reviews/.gitkeep",
     "docs/assets/manifest.md",
 ]
@@ -61,7 +62,8 @@ class InitTest(unittest.TestCase):
         marker = json.loads((repo / ".cont.json").read_text())
         self.assertEqual(marker, {"version": 1, "root": "docs", "main": "main"})
         self.assertEqual((repo / ".cont/.gitignore").read_text(), "*\n")
-        self.assertEqual((repo / "docs/board/.gitignore").read_text(), ".lock\n")
+        self.assertEqual((repo / "docs/board/.gitignore").read_text(), ".lock\n*.tmp\n")
+        self.assertEqual((repo / "docs/reviews/.gitignore").read_text(), "logs/\n*.tmp\n")
         self.assertEqual((repo / "docs/board/BOARD.md").read_text(), "# Board\n")
         self.assertEqual(
             (repo / "docs/pack.json").read_text(), GENERIC_PACK.read_text()

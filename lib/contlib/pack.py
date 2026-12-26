@@ -62,8 +62,8 @@ def _check_gates(value: object, where: str) -> None:
     for index, entry in enumerate(_list(value, where)):
         here = f"{where}[{index}]"
         gate = _object(entry, here, ("name", "cmd", "timeout"))
-        for key in ("name", "cmd"):
-            _text(gate[key], f"{here}.{key}")
+        name = _text(gate["name"], f"{here}.name")
+        _command(gate["cmd"], f"{here}.cmd", f"gate `{name}`")
         if not _is_int(gate["timeout"]) or gate["timeout"] <= 0:
             raise PackError(f"{here}.timeout must be a positive whole number of seconds")
 
@@ -75,6 +75,7 @@ def _check_prerequisite(value: object, where: str) -> None:
         if entry[key] is None and key in ("install", "manual"):
             continue
         _text(entry[key], f"{where}.{key}")
+    _command(entry["check"], f"{where}.check", f"prerequisite `{entry['name']}`")
 
 
 def _known_lane(name: str, lanes: dict, where: str) -> None:
@@ -100,6 +101,13 @@ def _list(value: object, where: str) -> list:
 def _text(value: object, where: str) -> str:
     if not isinstance(value, str):
         raise PackError(f"{where} must be text")
+    return value
+
+
+def _command(value: object, where: str, owner: str) -> str:
+    """A shell command. A blank one would exit 0 and read as a pass."""
+    if not _text(value, where).strip():
+        raise PackError(f"{where} ({owner}) is blank; give a command to run")
     return value
 
 

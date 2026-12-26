@@ -62,7 +62,7 @@ def move(
             item.meta["verified_commit"] = commit
         elif status == "verified":
             item.meta.pop("verified_commit", None)
-        if guard is _given_reason:
+        if to == "changes_requested" and (reason or "").strip():
             add_log(item, f"{to} from {status}: {reason}")
         if to == "in_review":
             item.meta["review_round"] = _round(item) + 1
@@ -259,8 +259,9 @@ def _ready_for_review(project: Project, item: Item, reason: str | None) -> None:
             f"lane {lane} has no gates, so {item.id} could never pass review; "
             f"define gates for the lane in the project's pack.json first"
         )
-    if _round(item) >= _round_limit(item):
-        raise Refused(f"{_round_limit(item)} review rounds used; block the ticket")
+    failed, limit = _failed_rounds(project, item), _round_limit(item)
+    if failed >= limit:
+        raise Refused(f"{failed} failed review rounds used, the limit is {limit}; block the ticket")
 
 
 def _passed_review(project: Project, item: Item, reason: str | None) -> None:
@@ -327,13 +328,25 @@ def _review_path(project: Project, item: Item, round_no: int) -> Path:
     return project.reviews / item.id / f"round-{round_no}.md"
 
 
-def _review(project: Project, item: Item) -> dict:
-    """Return the header of the current round's review, or {} if it has none."""
-    path = _review_path(project, item, _round(item))
+def _review(project: Project, item: Item, round_no: int | None = None) -> dict:
+    """Return the header of a round's review, or {} if it has none. Default: the current round."""
+    path = _review_path(project, item, _round(item) if round_no is None else round_no)
     if not path.is_file():
         return {}
     meta, _ = frontmatter.parse(path.read_text(encoding="utf-8"), str(path))
     return meta
+
+
+def _failed_rounds(project: Project, item: Item) -> int:
+    """How many of the ticket's rounds ended without a pass review.
+
+    A round that passed and was opened again later, by a conflict with main or a changed spec
+    for example, is no sign that builder and reviewer cannot agree.
+    """
+    return sum(
+        _review(project, item, round_no).get("verdict") != "pass"
+        for round_no in range(1, _round(item) + 1)
+    )
 
 
 def _changed_since(project: Project, item: Item, review: dict) -> bool:

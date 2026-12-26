@@ -284,6 +284,8 @@ def _check_ticket(
     lane = str(item.meta.get("lane", ""))
     if lane not in project.pack["lanes"]:
         found("unknown-lane", f"the pack has no lane `{lane}`")
+    if status not in FINISHED and not item.meta.get("touches"):
+        found("no-touches", "it names no paths, so nothing keeps other builders off its files")
     refs = item.meta.get("spec_refs", [])
     if item.kind == "task" and not refs:
         found("no-spec-ref", "a task needs at least one spec reference")

@@ -81,6 +81,24 @@ class CheckTest(unittest.TestCase):
         log = self.top / "docs" / first["log"]
         self.assertEqual(log.read_text(), "out\nerr\n")
 
+    def test_logs_stay_out_of_git(self):
+        self.gates(gate("one", "echo out"))
+        ignore = self.top / "docs/reviews/.gitignore"
+        before = ignore.read_text()
+        for missing in (False, True):  # a project set up before init wrote the file
+            with self.subTest(missing=missing):
+                if missing:
+                    ignore.unlink()
+                self.assertEqual(self.check().returncode, 0)
+                self.assertTrue((self.reviews / "logs/round-1-lane-one.log").is_file())
+                self.assertEqual(ignore.read_text(), before)
+                status = subprocess.check_output(
+                    ["git", "-C", str(self.top), "status", "--porcelain", "--untracked-files=all"],
+                    env=GIT_ENV, text=True,
+                )
+                self.assertIn(f"docs/reviews/{self.ticket}/round-1.lane.checks.json", status)
+                self.assertNotIn("logs/", status)
+
     def test_one_failure_records_ok_false_and_runs_the_rest(self):
         self.gates(gate("bad", "exit 3"), gate("good", "echo ran"))
         result = self.check()

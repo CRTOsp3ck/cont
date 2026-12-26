@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import itertools
 import json
 import os
 import shutil
@@ -57,15 +58,23 @@ def make_project(pack: str = "generic") -> Path:
     return repo
 
 
+_path_numbers = itertools.count(1)
+
+
 def add_ticket(
     top: Path,
     title: str = "T",
     lane: str = "code",
     deps: str = "",
-    touches: str = "",
+    touches: str | None = None,
     kind: str = "task",
 ) -> str:
-    """Add a ticket and return its id. The first call adds a spec, initiative and epic."""
+    """Add a ticket and return its id. The first call adds a spec, initiative and epic.
+
+    Without `touches` the ticket gets a path of its own, which no other ticket shares.
+    """
+    if touches is None:
+        touches = f"src/t{next(_path_numbers)}"
 
     def new(*args: str) -> str:
         result = cont(top, "new", *args)

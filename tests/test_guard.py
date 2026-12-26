@@ -9,13 +9,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from helpers import cont, make_project, make_repo
+from helpers import GIT_ENV, cont, make_project, make_repo
 
 PLUGIN = Path(__file__).resolve().parent.parent
 GUARD = PLUGIN / "hooks" / "guard_board.py"
 MESSAGE = (
     "The board and reviews folders are written only by the cont script. "
     "Use cont move, cont note or cont review."
+)
+PROJECT_MESSAGE = (
+    "project.md is written only by the cont script. "
+    "Use cont set, cont phase, cont gate or cont milestone."
 )
 
 
@@ -35,8 +39,10 @@ class GuardTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.top = make_project()
 
-    def assert_denied(self, result: subprocess.CompletedProcess) -> None:
-        self.assertEqual((result.returncode, result.stderr.strip()), (2, MESSAGE))
+    def assert_denied(
+        self, result: subprocess.CompletedProcess, message: str = MESSAGE
+    ) -> None:
+        self.assertEqual((result.returncode, result.stderr.strip()), (2, message))
         self.assertEqual(result.stdout, "")
 
     def assert_allowed(self, result: subprocess.CompletedProcess) -> None:
@@ -47,6 +53,10 @@ class GuardTest(unittest.TestCase):
 
     def test_reviews_path_denied(self) -> None:
         self.assert_denied(guard(self.top / "docs/reviews/TSK-0001/round-1.md", self.top))
+
+    def test_project_file_denied(self) -> None:
+        self.assert_denied(guard(self.top / "docs/project.md", self.top), PROJECT_MESSAGE)
+        self.assert_denied(guard("Project.md", self.top / "docs"), PROJECT_MESSAGE)
 
     def test_relative_path_resolved_against_cwd(self) -> None:
         self.assert_denied(guard("board/x.md", self.top / "docs"))
@@ -71,17 +81,23 @@ class GuardTest(unittest.TestCase):
 
     def test_worktree_copy_denied(self) -> None:
         for args in (["add", "-A"], ["commit", "-m", "setup"]):
-            subprocess.run(["git", *args], cwd=self.top, check=True, capture_output=True)
+            subprocess.run(
+                ["git", *args], cwd=self.top, env=GIT_ENV, check=True, capture_output=True
+            )
         tree = self.top / ".cont/worktrees/TSK-0001"
         subprocess.run(
             ["git", "worktree", "add", "-b", "guard-test", str(tree)],
-            cwd=self.top, check=True, capture_output=True,
+            cwd=self.top, env=GIT_ENV, check=True, capture_output=True,
         )
         self.assertTrue((tree / ".cont.json").is_file())
         self.assert_denied(guard(tree / "docs/board/x.md", self.top))
+        self.assert_denied(guard(tree / "docs/project.md", self.top), PROJECT_MESSAGE)
         self.assert_allowed(guard(tree / "src/x.py", self.top))
 
     def test_other_project_file_allowed(self) -> None:
+        self.assert_allowed(guard(self.top / "docs/pack.json", self.top))
+        self.assert_allowed(guard(self.top / "docs/brief.md", self.top))
+        self.assert_allowed(guard(self.top / "project.md", self.top))
         self.assert_allowed(guard(self.top / "docs/specs/PRODUCT.md", self.top))
         self.assert_allowed(guard(self.top / "src/board/x.py", self.top))
         self.assert_allowed(guard(self.top / "docs/boardroom.md", self.top))

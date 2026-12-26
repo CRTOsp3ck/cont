@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import json
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -9,7 +14,7 @@ sys.path.insert(0, str(REPO / "lib"))
 
 from contlib import frontmatter
 from contlib.pack import load_pack
-from helpers import add_ticket, make_project
+from helpers import CONT, GIT_ENV, add_ticket, make_project
 
 PACK = REPO / "packs" / "generic"
 AGENTS = ("spec-writer", "planner", "builder", "reviewer")
@@ -24,6 +29,32 @@ def agent_header(name: str) -> dict:
 class GenericPackTest(unittest.TestCase):
     def test_generic_pack_loads(self):
         self.assertEqual(load_pack(PACK / "pack.json")["name"], "generic")
+
+    def test_git_older_than_2_38_is_not_enough(self):
+        # A git that lies about its version and passes everything else to the real one.
+        folder = Path(tempfile.mkdtemp(prefix="cont-test-"))
+        self.addCleanup(shutil.rmtree, folder)
+        fake = folder / "git"
+        repo = make_project()
+        for version, state in (
+            ("2.37.9", "manual"), ("2.9.5", "manual"), ("1.99.0", "manual"), ("", "manual"),
+            ("2.38.0", "present"), ("2.38.0.rc1", "present"), ("2.100.1", "present"),
+            ("2.39.5 (Apple Git-154)", "present"), ("3.0.0", "present"),
+        ):
+            with self.subTest(version=version):
+                fake.write_text(
+                    f'#!/bin/sh\nif [ "$1" = --version ]; then echo "git version {version}"\n'
+                    f'else exec "{shutil.which("git")}" "$@"; fi\n'
+                )
+                fake.chmod(0o755)
+                result = subprocess.run(
+                    [str(CONT), "doctor", "--json"], cwd=repo, capture_output=True, text=True,
+                    env={**GIT_ENV, "PATH": f"{folder}{os.pathsep}{os.environ['PATH']}"},
+                )
+                [entry] = json.loads(result.stdout)["items"]
+                self.assertEqual(entry["state"], state)
+                self.assertEqual(result.returncode, 0 if state == "present" else 1)
+                self.assertIn("2.38", entry["manual"])
 
     def test_every_file_the_manifest_names_exists(self):
         manifest = load_pack(PACK / "pack.json")
