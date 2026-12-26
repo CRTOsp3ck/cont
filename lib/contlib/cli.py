@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from contlib import __version__, checks, doctor, frontmatter, items, pack, store
+from contlib import __version__, checks, doctor, frontmatter, gitops, items, pack, rules, store
 
 _PACKS = Path(__file__).resolve().parents[2] / "packs"
 
@@ -153,6 +153,75 @@ def _check(args: argparse.Namespace) -> int:
 COMMANDS["check"] = _check
 
 
+def _claim(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    with store.board_lock(project):
+        rules.claim(project, store.load_items(project), args.id, args.builder)
+    return 0
+
+
+COMMANDS["claim"] = _claim
+
+
+def _move(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    with store.board_lock(project):
+        rules.move(project, store.load_items(project), args.id, args.status, args.reason)
+    return 0
+
+
+COMMANDS["move"] = _move
+
+
+def _unblock(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    with store.board_lock(project):
+        rules.unblock(project, store.load_items(project), args.id)
+    return 0
+
+
+COMMANDS["unblock"] = _unblock
+
+
+def _note(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    with store.board_lock(project):
+        rules.note(project, store.load_items(project), args.id, args.text)
+    return 0
+
+
+COMMANDS["note"] = _note
+
+
+def _review(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    body = _piped_text()  # before locking, as in `new`
+    with store.board_lock(project):
+        item = store.load_items(project).get(args.id)
+        if item is None or item.kind not in items.TICKET_KINDS:
+            raise store.Refused(f"no ticket with id {args.id}")
+        commit = args.commit
+        if commit is None:
+            commit = gitops.branch_tip(project.top, gitops.ticket_branch(item.id)) or ""
+        rules.record_review(project, item, args.verdict, args.reviewer, commit, body)
+    return 0
+
+
+COMMANDS["review"] = _review
+
+
+def _worktree(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    if args.remove:
+        gitops.remove_worktree(project, args.id)
+    else:
+        print(gitops.ensure_worktree(project, args.id))
+    return 0
+
+
+COMMANDS["worktree"] = _worktree
+
+
 def _add_new_arguments(parser: argparse.ArgumentParser) -> None:
     kinds = parser.add_subparsers(dest="kind", metavar="KIND", required=True)
     for kind in store.KINDS:
@@ -195,6 +264,16 @@ def build_parser() -> argparse.ArgumentParser:
     commands["check"].add_argument("--stage", choices=tuple(checks.STAGES), default="lane")
     commands["check"].add_argument("--cwd", default=".", metavar="DIR")
     commands["check"].add_argument("--no-record", action="store_true")
+    for name in ("claim", "move", "unblock", "note", "review", "worktree"):
+        commands[name].add_argument("id", metavar="ID")
+    commands["claim"].add_argument("--builder", required=True, metavar="NAME")
+    commands["move"].add_argument("status", metavar="STATUS")
+    commands["move"].add_argument("--reason", metavar="TEXT")
+    commands["note"].add_argument("text", metavar="TEXT")
+    commands["review"].add_argument("--verdict", required=True, choices=("pass", "fail"))
+    commands["review"].add_argument("--reviewer", required=True, metavar="NAME")
+    commands["review"].add_argument("--commit", metavar="SHA")
+    commands["worktree"].add_argument("--remove", action="store_true")
     return parser
 
 

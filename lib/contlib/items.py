@@ -71,7 +71,7 @@ def new_ticket(
         "blocked_from": "",
         "blocked_reason": "",
     }
-    return _create(project, kind, title, _ending_in_log(body), meta)
+    return _create(project, kind, title, ending_in_log(body), meta)
 
 
 def _require_parent(project: Project, parent: str, kind: str) -> None:
@@ -91,7 +91,7 @@ def _create(project: Project, kind: str, title: str, body: str, fields: dict) ->
     return item_id
 
 
-def _ending_in_log(body: str) -> str:
+def ending_in_log(body: str) -> str:
     """Return the body with `## Log` as its last heading, adding one if need be."""
     body = body.rstrip("\n") + "\n"
     fence = list(_fences(body.split("\n")))[-1]
