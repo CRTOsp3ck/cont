@@ -1,1 +1,43 @@
-{"name": "generic"}
+{
+  "name": "generic",
+  "specs": [
+    {
+      "file": "PRODUCT.md",
+      "template": "templates/PRODUCT.md"
+    },
+    {
+      "file": "TECH.md",
+      "template": "templates/TECH.md"
+    }
+  ],
+  "lanes": {
+    "code": {
+      "limit": 0
+    }
+  },
+  "integration_lane": null,
+  "gates": {
+    "code": []
+  },
+  "integration_gates": [],
+  "milestones": [
+    "mvp",
+    "release"
+  ],
+  "prerequisites": [
+    {
+      "name": "git",
+      "group": "base",
+      "check": "git --version",
+      "install": null,
+      "source": "https://git-scm.com",
+      "size": "about 50 MB",
+      "manual": "Install git from git-scm.com or with the system package manager."
+    }
+  ],
+  "standards": [
+    "standards/general.md"
+  ],
+  "review_checklist": "review-checklist.md",
+  "release": "release.md"
+}

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Iterator
 
 from contlib import frontmatter
+from contlib.pack import load_pack
 
 MARKER = ".cont.json"
 WORKTREES = ".cont"
@@ -88,7 +89,7 @@ def find_project(start: Path) -> Project:
         specs=root / "specs",
         main=main,
         meta=_read_meta(root),
-        pack=_read_json(root / "pack.json"),
+        pack=load_pack(root / "pack.json"),
     )
 
 
@@ -137,7 +138,7 @@ def board_lock(project: Project) -> Iterator[None]:
     with open(project.board / ".lock", "a") as stream:
         fcntl.flock(stream, fcntl.LOCK_EX)
         project.meta = _read_meta(project.root)
-        project.pack = _read_json(project.root / "pack.json")
+        project.pack = load_pack(project.root / "pack.json")
         yield  # closing the file releases the lock
 
 
@@ -194,6 +195,7 @@ def _root_inside(top: Path, root_arg: str) -> Path:
 
 def _skeleton(pack_dir: Path) -> dict[str, str]:
     """Return every file under the root, as relative path to content."""
+    load_pack(pack_dir / "pack.json")  # a broken pack is reported before anything is made
     header = {
         "pack": pack_dir.name,
         "phase": "setup",

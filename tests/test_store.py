@@ -35,6 +35,9 @@ FILES = [
 ]
 
 
+GENERIC_PACK = Path(__file__).resolve().parent.parent / "packs/generic/pack.json"
+
+
 def snapshot(folder: Path) -> list[str]:
     """Every path in the folder, leaving out git's own."""
     paths = (p.relative_to(folder) for p in folder.rglob("*"))
@@ -60,7 +63,9 @@ class InitTest(unittest.TestCase):
         self.assertEqual((repo / ".cont/.gitignore").read_text(), "*\n")
         self.assertEqual((repo / "docs/board/.gitignore").read_text(), ".lock\n")
         self.assertEqual((repo / "docs/board/BOARD.md").read_text(), "# Board\n")
-        self.assertEqual(json.loads((repo / "docs/pack.json").read_text()), {"name": "generic"})
+        self.assertEqual(
+            (repo / "docs/pack.json").read_text(), GENERIC_PACK.read_text()
+        )
         meta, body = frontmatter.parse((repo / "docs/project.md").read_text())
         self.assertEqual(
             list(meta.items()),
@@ -167,7 +172,7 @@ class FindProjectTest(unittest.TestCase):
                 self.assertEqual(project.specs, repo / "docs/specs")
                 self.assertEqual(project.main, "main")
                 self.assertEqual(project.meta["phase"], "setup")
-                self.assertEqual(project.pack, {"name": "generic"})
+                self.assertEqual(project.pack, json.loads(GENERIC_PACK.read_text()))
 
     def test_project_path_with_spaces(self):
         repo = make_repo() / "my game project"
@@ -205,10 +210,11 @@ class LockReloadTest(unittest.TestCase):
         with store.board_lock(first):
             first.meta["phase"] = "specs"
             store.save_project_meta(first)
-            store.write_atomic(first.root / "pack.json", '{"name": "changed"}\n')
+            changed = json.dumps({**first.pack, "name": "changed"})
+            store.write_atomic(first.root / "pack.json", changed)
         with store.board_lock(second):
             self.assertEqual(second.meta["phase"], "specs")
-            self.assertEqual(second.pack, {"name": "changed"})
+            self.assertEqual(second.pack["name"], "changed")
             second.meta["milestone"] = "INI-001"
             store.save_project_meta(second)
         meta = store.find_project(repo).meta

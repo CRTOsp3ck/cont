@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import Callable
 
-from contlib import __version__, frontmatter, store
+from contlib import __version__, doctor, frontmatter, pack, store
 
 _PACKS = Path(__file__).resolve().parents[2] / "packs"
 
@@ -27,6 +28,31 @@ def _init(args: argparse.Namespace) -> int:
 COMMANDS["init"] = _init
 
 
+def _doctor(args: argparse.Namespace) -> int:
+    report = doctor.run_doctor(store.find_project(Path.cwd()))
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        for item in report["items"]:
+            print(_doctor_line(item))
+    if not report["ok"]:
+        count = sum(item["state"] != "present" for item in report["items"])
+        raise store.Refused(f"prerequisites not present: {count}")
+    return 0
+
+
+def _doctor_line(item: dict) -> str:
+    line = f"{item['state']:<8} {item['name']} ({item['group']})"
+    if item["state"] == "missing":
+        line += f": install with `{item['install']}` from {item['source']}, {item['size']}"
+    elif item["state"] == "manual" and item["manual"]:
+        line += f": {item['manual']}"
+    return " ".join(line.splitlines())  # one line per item, whatever the pack says
+
+
+COMMANDS["doctor"] = _doctor
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cont")
     parser.add_argument("--version", action="version", version=f"cont {__version__}")
@@ -39,6 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands["init"].add_argument(
         "--root", default="docs", metavar="DIR", help="relative to the top of the project"
     )
+    commands["doctor"].add_argument("--json", action="store_true")
     return parser
 
 
@@ -55,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     except (
         store.NotAProject,
         store.BadUsage,
+        pack.PackError,
         frontmatter.HeaderError,
         frontmatter.HeaderValueError,
         OSError,
