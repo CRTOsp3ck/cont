@@ -1,0 +1,13 @@
+{
+  "name": "cont-local",
+  "owner": {
+    "name": "cont"
+  },
+  "plugins": [
+    {
+      "name": "cont",
+      "source": "./",
+      "description": "Autonomous dev workflow kit."
+    }
+  ]
+}
