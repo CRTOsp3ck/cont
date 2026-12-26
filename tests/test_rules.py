@@ -550,9 +550,13 @@ class ReviewTests(RulesCase):
             "--commit", tip[:7], stdin="all fine\n",
         )
         meta, body = frontmatter.parse(self.round_file().read_text(encoding="utf-8"))
+        refs = ticket(self.top, self.tid)[0]["spec_refs"]
         self.assertEqual(
             meta,
-            {"ticket": self.tid, "round": 1, "verdict": "pass", "reviewer": "r1", "commit": tip},
+            {
+                "ticket": self.tid, "round": 1, "verdict": "pass", "reviewer": "r1",
+                "commit": tip, "spec": refs,
+            },
         )
         self.assertEqual(body, "all fine\n")
 

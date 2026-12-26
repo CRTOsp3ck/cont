@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/guard_board.py\"; if [ -r \"$f\" ]; then exec python3 \"$f\"; fi"
+            "command": "f=\"${CLAUDE_PLUGIN_ROOT}/hooks/guard_board.py\"; if [ -r \"$f\" ]; then exec python3 -X utf8 \"$f\"; fi"
           }
         ]
       }

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import locale
 import os
 import shutil
 import subprocess
@@ -355,6 +356,99 @@ class AbandonTests(GapCase):
         self.assertTrue(git(self.top, "branch", "--list", f"cont/{self.tid}"))
 
 
+class ReviewedSpecTests(GapCase):
+    """A pass review counts only for the spec references it judged."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        spec = self.top / "docs/specs/PRODUCT.md"
+        spec.write_text(spec.read_text() + "\n## Feature two\n\nIt also works.\n")
+
+    def reviewed(self) -> Path:
+        """Take the ticket to in_review with a passing check and review."""
+        tree = self.submit()
+        self.check(tree)
+        self.review()
+        return tree
+
+    def swap_spec(self) -> None:
+        self.ok("edit", self.tid, "--spec", "PRODUCT.md#feature-two")
+
+    def change_text_and_restamp(self) -> None:
+        spec = self.top / "docs/specs/PRODUCT.md"
+        spec.write_text(spec.read_text().replace("It works.", "It works well."))
+        self.ok("restamp", self.tid)
+
+    def review_file(self) -> Path:
+        return self.top / "docs/reviews" / self.tid / "round-1.md"
+
+    def assert_stale(self, *command: str) -> None:
+        self.assertIn("spec references", self.refused(*command))
+
+    def test_the_review_records_the_references(self) -> None:
+        self.reviewed()
+        meta = frontmatter.parse(self.review_file().read_text(), "review")[0]
+        self.assertEqual(meta["spec"], ticket(self.top, self.tid)[0]["spec_refs"])
+
+    def test_swapping_the_spec_makes_the_pass_stale(self) -> None:
+        self.reviewed()
+        self.swap_spec()
+        self.assert_stale("move", self.tid, "integrating")
+        self.ok("move", self.tid, "changes_requested")
+
+    def test_restamping_changed_text_makes_the_pass_stale(self) -> None:
+        self.reviewed()
+        self.change_text_and_restamp()
+        self.assert_stale("move", self.tid, "integrating")
+        self.ok("move", self.tid, "changes_requested")
+
+    def test_a_stale_pass_is_not_verified(self) -> None:
+        tree = self.integrate()
+        self.check(tree, "integration")
+        self.swap_spec()
+        self.assert_stale("move", self.tid, "verified")
+        self.ok("move", self.tid, "changes_requested", "--reason", "new spec")
+
+    def test_a_stale_pass_is_not_merged(self) -> None:
+        self.verify()
+        self.change_text_and_restamp()
+        self.assert_stale("merge", self.tid)
+        self.assertEqual(self.status(), "verified")
+        self.ok("move", self.tid, "changes_requested", "--reason", "new spec")
+
+    def test_an_unchanged_list_still_passes(self) -> None:
+        self.reviewed()
+        self.ok("restamp", self.tid)
+        self.refused("move", self.tid, "changes_requested")
+        self.ok("move", self.tid, "integrating")
+
+    def test_a_review_without_the_list_still_passes(self) -> None:
+        tree = self.reviewed()
+        lines = self.review_file().read_text().splitlines(keepends=True)
+        self.review_file().write_text("".join(x for x in lines if not x.startswith("spec:")))
+        self.change_text_and_restamp()
+        self.ok("move", self.tid, "integrating")
+        self.check(tree, "integration")
+        self.ok("move", self.tid, "verified")
+        self.ok("merge", self.tid)
+
+    def test_restamp_logs_what_it_stamped(self) -> None:
+        self.ok("restamp", self.tid)
+        self.assertNotIn("restamped", ticket(self.top, self.tid)[1])
+        self.change_text_and_restamp()
+        self.assertIn("restamped: PRODUCT.md#feature-one\n", ticket(self.top, self.tid)[1])
+
+
+def has_locale(name: str) -> bool:
+    before = locale.setlocale(locale.LC_CTYPE)
+    try:
+        locale.setlocale(locale.LC_CTYPE, name)
+    except locale.Error:
+        return False
+    locale.setlocale(locale.LC_CTYPE, before)
+    return True
+
+
 class GuardHookTests(unittest.TestCase):
     def run_hook(
         self, plugin: Path, target: Path, env: dict | None = None
@@ -388,6 +482,7 @@ class GuardHookTests(unittest.TestCase):
         result = self.run_hook(PLUGIN, make_project() / "docs/board/x.md")
         self.assertEqual(result.returncode, 2, result.stderr)
 
+    @unittest.skipUnless(has_locale("en_US.ISO8859-1"), "no Latin-1 locale here")
     def test_a_non_ascii_path_is_denied_under_a_latin_1_locale(self) -> None:
         top = make_repo()
         result = cont(top, "init", "--pack", "generic", "--root", "plän")

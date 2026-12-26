@@ -5,12 +5,11 @@ must have loaded `items` inside it.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
 from contlib import checks, frontmatter, gitops, ready, store
-from contlib.items import TICKET_KINDS, ending_in_log
+from contlib.items import TICKET_KINDS, add_log, utc_now
 from contlib.store import Item, Project, Refused
 
 MAX_ROUNDS = 3
@@ -36,7 +35,7 @@ def claim(project: Project, items: dict[str, Item], ticket_id: str, builder: str
         if reason:
             raise Refused(f"{item.id} cannot start: {reason}")
     _remember_builder(item, builder)
-    item.meta.update(status="in_progress", builder=builder, claimed_at=_now())
+    item.meta.update(status="in_progress", builder=builder, claimed_at=utc_now())
     store.save_item(project, item)
 
 
@@ -106,6 +105,7 @@ def merge(project: Project, items: dict[str, Item], ticket_id: str) -> str:
     require_not_dropped(item)
     if item.meta.get("status") != "verified":
         raise Refused(f"{item.id} is {item.meta.get('status')}; only a verified ticket is merged")
+    _require_same_specs(item, _review(project, item))
     branch = gitops.ticket_branch(item.id)
     tip = _branch_tip(project, item)
     if tip != item.meta.get("verified_commit"):
@@ -156,6 +156,7 @@ def record_review(
         "verdict": verdict,
         "reviewer": reviewer,
         "commit": commit,
+        "spec": item.meta.get("spec_refs", []),
     }
     text = frontmatter.dump(header, body.rstrip("\n") + "\n")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -174,15 +175,6 @@ def ticket(items: dict[str, Item], ticket_id: str) -> Item:
 def require_not_dropped(item: Item) -> None:
     if item.meta.get("status") == "dropped":
         raise Refused(f"{item.id} is dropped; nothing more can be done with it")
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def add_log(item: Item, text: str) -> None:
-    line = " ".join(part.strip() for part in text.splitlines() if part.strip())
-    item.body = f"{ending_in_log(item.body)}- {_now()} {line}\n"
 
 
 def _round(item: Item) -> int:
@@ -281,6 +273,7 @@ def _passed_review(project: Project, item: Item, reason: str | None) -> None:
             f"the code of {item.id} changed after the review of round {_round(item)}; "
             f"move it to changes_requested and submit it again"
         )
+    _require_same_specs(item, review)
     _require_check(project, item, "lane", tip)
 
 
@@ -288,7 +281,9 @@ def _failed_in_review(project: Project, item: Item, reason: str | None) -> None:
     review = _review(project, item)
     if review.get("verdict") == "fail" or _check_failed(project, item, "lane"):
         return
-    if review.get("verdict") == "pass" and _changed_since(project, item, review):
+    if review.get("verdict") == "pass" and (
+        _changed_since(project, item, review) or _specs_changed(item, review)
+    ):
         return
     raise Refused(f"{item.id} needs a failing review or a failed check of round {_round(item)}")
 
@@ -309,6 +304,7 @@ def _passed_integration(project: Project, item: Item, reason: str | None) -> str
             "the branch holds changes nobody reviewed; "
             "move the ticket to changes_requested and re-submit"
         )
+    _require_same_specs(item, review)
     return tip
 
 
@@ -344,6 +340,23 @@ def _changed_since(project: Project, item: Item, review: dict) -> bool:
     """Whether the ticket's branch has moved on from the commit that was reviewed."""
     tip = gitops.branch_tip(project.top, gitops.ticket_branch(item.id))
     return tip is not None and review.get("commit") != tip
+
+
+def _specs_changed(item: Item, review: dict) -> bool:
+    """Whether the ticket points at other spec sections, or other text, than were reviewed.
+
+    A review written before the list was recorded says nothing, so it still stands.
+    """
+    return "spec" in review and review["spec"] != item.meta.get("spec_refs", [])
+
+
+def _require_same_specs(item: Item, review: dict) -> None:
+    """Refuse to go forward on a pass of other spec references than the ticket has now."""
+    if review.get("verdict") == "pass" and _specs_changed(item, review):
+        raise Refused(
+            f"the spec references of {item.id} changed after the review of round "
+            f"{_round(item)}; move it to changes_requested and submit it again"
+        )
 
 
 def _check_failed(project: Project, item: Item, stage: str) -> bool:

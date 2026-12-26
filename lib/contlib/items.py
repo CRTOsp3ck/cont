@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Iterator
 
@@ -118,6 +119,16 @@ def file_name(item_id: str, title: str) -> str:
     return f"{item_id}-{slug}.md" if slug else f"{item_id}.md"
 
 
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def add_log(item: Item, text: str) -> None:
+    """Add one dated line to the body's log."""
+    line = " ".join(part.strip() for part in text.splitlines() if part.strip())
+    item.body = f"{ending_in_log(item.body)}- {utc_now()} {line}\n"
+
+
 def split_log(body: str) -> tuple[str, list[str]]:
     """Split a body into what comes before its closing `## Log` and the log's lines."""
     lines = body.split("\n")
@@ -213,8 +224,12 @@ def restamp(project: Project, ticket_id: str) -> None:
     if status in FINISHED:
         raise Refused(f"{item.id} is {status}; a finished ticket is not stamped again")
     refs = item.meta.get("spec_refs", [])
-    item.meta["spec_refs"] = [stamp(project, split_ref(ref)[0]) for ref in refs]
-    store.save_item(project, item)
+    stamped = [stamp(project, split_ref(ref)[0]) for ref in refs]
+    changed = [split_ref(new)[0] for old, new in zip(refs, stamped) if old != new]
+    if changed:
+        item.meta["spec_refs"] = stamped
+        add_log(item, f"restamped: {', '.join(changed)}")
+        store.save_item(project, item)
 
 
 def validate(project: Project) -> list[tuple[str, str, str]]:
