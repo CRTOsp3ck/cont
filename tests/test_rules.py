@@ -137,11 +137,12 @@ class MoveTests(RulesCase):
 
     def test_submit_needs_gates_for_the_ticket(self) -> None:
         set_gates(self.top, "code", [])
+        set_gates(self.top, "integration", PASSING)  # they do not stand in for the lane's own
         self.ok("claim", self.tid, "--builder", "b1")
         message = self.refused("move", self.tid, "in_review")
         self.assertIn("pack.json", message)
         self.assertEqual(self.status(), "in_progress")
-        set_gates(self.top, "integration", PASSING)
+        set_gates(self.top, "code", PASSING)
         self.ok("move", self.tid, "in_review")
 
     def test_fourth_round_refused(self):

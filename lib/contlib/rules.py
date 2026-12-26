@@ -241,7 +241,7 @@ def _given_reason(project: Project, item: Item, reason: str | None) -> None:
 
 def _ready_for_review(project: Project, item: Item, reason: str | None) -> None:
     lane = item.meta.get("lane")
-    if not project.pack["gates"].get(lane) and not project.pack["integration_gates"]:
+    if not project.pack["gates"].get(lane):  # the lane check has nothing else to run
         raise Refused(
             f"lane {lane} has no gates, so {item.id} could never pass review; "
             f"define gates for the lane in the project's pack.json first"
