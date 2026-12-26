@@ -104,6 +104,7 @@ class ClaimTests(RulesCase):
 class MoveTests(RulesCase):
     def test_submit_increments_round(self) -> None:
         self.ok("claim", self.tid, "--builder", "b1")
+        self.ok("worktree", self.tid)
         self.ok("move", self.tid, "in_review")
         self.assertEqual(ticket(self.top, self.tid)[0]["review_round"], 1)
         self.review("fail")
@@ -116,6 +117,7 @@ class MoveTests(RulesCase):
         top = make_project(); tid = add_ticket(top)
         set_gates(top, "code", [{"name": "ok", "cmd": "true", "timeout": 5}])
         cont(top, "claim", tid, "--builder", "b1")
+        cont(top, "worktree", tid)  # a review records the tip of the ticket's branch
         for n in (1, 2, 3):
             assert cont(top, "move", tid, "in_review").returncode == 0
             cont(top, "review", tid, "--verdict", "fail", "--reviewer", "r1", stdin="finding")
@@ -136,11 +138,40 @@ class MoveTests(RulesCase):
         self.check(self.submit())
         self.assertIn("review", self.refused("move", self.tid, "verified"))
 
-    def test_check_of_an_older_commit_does_not_count(self) -> None:
+    def test_review_of_an_older_commit_does_not_count(self) -> None:
         tree = self.submit()
         self.review()
+        self.commit(tree, "later.txt")
+        self.check(tree)
+        self.assertIn("after the review", self.refused("move", self.tid, "verified"))
+
+    def test_verified_stores_the_verified_commit(self) -> None:
+        tree = self.submit()
+        self.assertNotIn("verified_commit", ticket(self.top, self.tid)[0])
+        self.check(tree)
+        self.review()
+        self.ok("move", self.tid, "verified")
+        meta = ticket(self.top, self.tid)[0]
+        self.assertEqual(meta["verified_commit"], git(tree, "rev-parse", "HEAD"))
+        self.assertEqual(list(meta)[-1], "verified_commit")
+
+    def test_done_refused_after_a_commit_on_top_of_the_verified_one(self) -> None:
+        tree = self.submit()
+        self.check(tree)
+        self.review()
+        self.ok("move", self.tid, "verified")
+        verified = git(tree, "rev-parse", "HEAD")
+        self.commit(tree, "sneaked.txt")
+        git(self.top, "merge", "--no-ff", "--no-edit", f"cont/{self.tid}")
+        self.assertIn("after verification", self.refused("move", self.tid, "done"))
+        git(tree, "reset", "--hard", verified)
+        self.ok("move", self.tid, "done")
+
+    def test_check_of_an_older_commit_does_not_count(self) -> None:
+        tree = self.submit()
         self.check(tree)
         self.commit(tree, "later.txt")
+        self.review()
         self.assertIn("cont/" + self.tid, self.refused("move", self.tid, "verified"))
         self.check(tree)
         self.ok("move", self.tid, "verified")
@@ -148,7 +179,10 @@ class MoveTests(RulesCase):
     def test_forward_without_branch_says_to_make_a_worktree(self) -> None:
         self.ok("claim", self.tid, "--builder", "b1")
         self.ok("move", self.tid, "in_review")
-        self.review()
+        self.ok(
+            "review", self.tid, "--verdict", "pass", "--reviewer", "r1",
+            "--commit", "1234567", stdin="x",
+        )
         self.check(self.top_clone())
         self.assertIn(f"cont worktree {self.tid}", self.refused("move", self.tid, "verified"))
 
@@ -293,24 +327,44 @@ class ReviewTests(RulesCase):
         )
         self.assertEqual(body, "all fine\n")
 
-    def test_commit_is_empty_without_a_branch_and_can_be_given(self) -> None:
+    def test_review_without_a_branch_needs_a_commit(self) -> None:
         set_status(self.top, self.tid, "in_review")
-        self.review()
-        meta = frontmatter.parse(self.round_file().read_text(encoding="utf-8"))[0]
-        self.assertEqual(meta["commit"], "")
-        set_status(self.top, self.tid, "in_review", review_round=2)
+        args = ("review", self.tid, "--verdict", "pass", "--reviewer", "r1")
+        for extra in ((), ("--commit", "")):
+            self.assertIn("cont worktree", self.refused(*args, *extra, stdin="x"))
+        self.assertFalse(self.round_file().exists())
         self.ok(
             "review", self.tid, "--verdict", "pass", "--reviewer", "r1",
             "--commit", "1234567", stdin="x",
         )
-        second = self.round_file().with_name("round-2.md")
-        self.assertEqual(frontmatter.parse(second.read_text())[0]["commit"], "1234567")
+        meta = frontmatter.parse(self.round_file().read_text(encoding="utf-8"))[0]
+        self.assertEqual(meta["commit"], "1234567")
 
     def test_reviewer_must_differ_from_builder(self) -> None:
         self.submit()
         for name in ("b1", " b1 "):
             self.refused("review", self.tid, "--verdict", "pass", "--reviewer", name, stdin="x")
         self.assertFalse(self.round_file().exists())
+
+    def test_past_builders_cannot_review(self) -> None:
+        self.ok("claim", self.tid, "--builder", "b1")
+        self.ok("claim", self.tid, "--builder", "b1")
+        self.assertNotIn("past_builders", ticket(self.top, self.tid)[0])
+        self.ok("claim", self.tid, "--builder", "b2")
+        set_status(self.top, self.tid, "changes_requested")
+        self.ok("claim", self.tid, "--builder", "b3")
+        self.ok("claim", self.tid, "--builder", "b1")
+        meta = ticket(self.top, self.tid)[0]
+        self.assertEqual(meta["past_builders"], ["b1", "b2", "b3"])
+        self.ok("worktree", self.tid)
+        self.ok("move", self.tid, "in_review")
+        for name in ("b1", "b2", "b3"):
+            self.refused("review", self.tid, "--verdict", "pass", "--reviewer", name, stdin="x")
+        self.review()
+
+    def test_builder_name_cannot_hold_a_comma(self) -> None:
+        result = cont(self.top, "claim", self.tid, "--builder", "a,b")
+        self.assertEqual(result.returncode, 2, result.stderr)
 
     def test_review_only_in_review_with_a_body(self) -> None:
         args = ("review", self.tid, "--verdict", "pass", "--reviewer", "r1")

@@ -35,7 +35,10 @@ class FrontmatterTest(unittest.TestCase):
             self.assertEqual(meta, {"title": value, "blocked_reason": value})
 
     def test_names_and_commit_ids_stay_strings(self):
-        self.assertEqual(TEXT_KEYS, {"title", "blocked_reason", "builder", "reviewer", "commit"})
+        self.assertEqual(
+            TEXT_KEYS,
+            {"title", "blocked_reason", "builder", "reviewer", "commit", "verified_commit"},
+        )
         meta = {"builder": "007", "reviewer": "true", "commit": "1234567"}
         self.assertEqual(parse(dump(meta, ""))[0], meta)
 

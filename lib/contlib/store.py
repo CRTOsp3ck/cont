@@ -32,7 +32,7 @@ KINDS = {
     "bug": ("tickets", "BUG", 4),
     "spike": ("tickets", "SPK", 4),
 }
-_LIST_KEYS = ("deps", "touches", "spec_refs")
+_LIST_KEYS = ("deps", "touches", "spec_refs", "past_builders")
 
 _EMPTY_FOLDERS = (
     "specs/decisions", "specs/changes",

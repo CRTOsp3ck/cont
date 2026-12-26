@@ -200,10 +200,7 @@ def _review(args: argparse.Namespace) -> int:
         item = store.load_items(project).get(args.id)
         if item is None or item.kind not in items.TICKET_KINDS:
             raise store.Refused(f"no ticket with id {args.id}")
-        commit = args.commit
-        if commit is None:
-            commit = gitops.branch_tip(project.top, gitops.ticket_branch(item.id)) or ""
-        rules.record_review(project, item, args.verdict, args.reviewer, commit, body)
+        rules.record_review(project, item, args.verdict, args.reviewer, args.commit, body)
     return 0
 
 

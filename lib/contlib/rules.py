@@ -21,6 +21,8 @@ def claim(project: Project, items: dict[str, Item], ticket_id: str, builder: str
     builder = builder.strip()
     if not builder:
         raise store.BadUsage("--builder cannot be empty")
+    if "," in builder:  # it could not be listed in `past_builders` later
+        raise store.BadUsage("--builder cannot contain a comma")
     item = _ticket(items, ticket_id)
     status = item.meta.get("status")
     if status not in ("todo", "in_progress", "changes_requested"):
@@ -32,6 +34,7 @@ def claim(project: Project, items: dict[str, Item], ticket_id: str, builder: str
         ]
         if waiting:
             raise Refused(f"{item.id} waits for {', '.join(waiting)} to be done")
+    _remember_builder(item, builder)
     item.meta.update(status="in_progress", builder=builder, claimed_at=_now())
     store.save_item(project, item)
 
@@ -48,7 +51,9 @@ def move(
         guard = _TRANSITIONS.get((status, to))
         if guard is None:
             raise Refused(_not_allowed(project, item, to))
-        guard(project, item, to)
+        commit = guard(project, item, to)
+        if to == "verified":
+            item.meta["verified_commit"] = commit
         if to == "in_review":
             item.meta["review_round"] = _round(item) + 1
     item.meta["status"] = to
@@ -78,21 +83,26 @@ def note(project: Project, items: dict[str, Item], ticket_id: str, text: str) ->
 
 
 def record_review(
-    project: Project, item: Item, verdict: str, reviewer: str, commit: str, body: str
+    project: Project, item: Item, verdict: str, reviewer: str, commit: str | None, body: str
 ) -> Path:
-    """Write the review of the ticket's current round. A round is reviewed only once."""
+    """Write the review of the ticket's current round. A round is reviewed only once.
+
+    Without a `commit`, the review is of the tip of the ticket's branch.
+    """
     reviewer = reviewer.strip()
     if not reviewer:
         raise store.BadUsage("--reviewer cannot be empty")
     if item.meta.get("status") != "in_review":
         raise Refused(f"{item.id} is {item.meta.get('status')}; a review needs in_review")
-    if reviewer == str(item.meta.get("builder", "")).strip():
+    builders = [str(item.meta.get("builder", "")), *item.meta.get("past_builders", [])]
+    if reviewer in (name.strip() for name in builders):
         raise Refused(f"{reviewer} built {item.id}; another agent must review it")
     if not body.strip():
         raise Refused("the review is empty; give the findings on stdin")
     path = _review_path(project, item, _round(item))
     if path.exists():
         raise Refused(f"round {_round(item)} of {item.id} already has a review")
+    commit = commit or _branch_tip(project, item)
     header = {
         "ticket": item.id,
         "round": _round(item),
@@ -122,6 +132,22 @@ def _round(item: Item) -> int:
     if not isinstance(round_no, int):
         raise store.BadUsage(f"{item.path}: `review_round` must be a whole number")
     return round_no
+
+
+def _remember_builder(item: Item, builder: str) -> None:
+    """Keep the name of a builder who is being replaced, so that they never review the ticket."""
+    previous = str(item.meta.get("builder", ""))
+    past = item.meta.get("past_builders", [])
+    if previous and previous != builder and previous not in past:
+        item.meta["past_builders"] = [*past, previous]
+
+
+def _branch_tip(project: Project, item: Item) -> str:
+    branch = gitops.ticket_branch(item.id)
+    tip = gitops.branch_tip(project.top, branch)
+    if tip is None:
+        raise Refused(f"there is no branch {branch}; run `cont worktree {item.id}`")
+    return tip
 
 
 def _block(item: Item, status: str, reason: str | None) -> None:
@@ -157,6 +183,7 @@ def _not_allowed(project: Project, item: Item, to: str) -> str:
 
 
 # Guards. Each takes the ticket and the target status, and raises Refused if it may not move there.
+# A guard of a move to `verified` returns the commit that was verified.
 
 
 def _always(project: Project, item: Item, to: str) -> None:
@@ -168,29 +195,37 @@ def _rounds_left(project: Project, item: Item, to: str) -> None:
         raise Refused(f"{MAX_ROUNDS} review rounds used; block the ticket")
 
 
-def _passed_review(project: Project, item: Item, to: str) -> None:
+def _passed_review(project: Project, item: Item, to: str) -> str:
     target = _forward_target(project, item)
     if to != target:
         raise Refused(_not_allowed(project, item, to))
-    if _verdict(project, item) != "pass":
+    review = _review(project, item)
+    if review.get("verdict") != "pass":
         raise Refused(f"{item.id} needs a passing review of round {_round(item)}")
-    _tested_commit(project, item, "lane")
+    tip = _tested_commit(project, item, "lane")
+    if review.get("commit") != tip:
+        raise Refused(
+            f"the code of {item.id} changed after the review of round {_round(item)}; "
+            f"that review does not cover the tip of {gitops.ticket_branch(item.id)}"
+        )
+    return tip
 
 
 def _failed_in_review(project: Project, item: Item, to: str) -> None:
-    if _verdict(project, item) != "fail" and not _check_failed(project, item, "lane"):
+    if _review(project, item).get("verdict") != "fail" and not _check_failed(project, item, "lane"):
         raise Refused(
             f"{item.id} needs a failing review or a failed check of round {_round(item)}"
         )
 
 
-def _passed_integration(project: Project, item: Item, to: str) -> None:
+def _passed_integration(project: Project, item: Item, to: str) -> str:
     commit = _tested_commit(project, item, "integration")
     if not gitops.is_ancestor(project.top, f"refs/heads/{project.main}", commit):
         raise Refused(
             f"{commit[:8]} does not contain {project.main}; merge {project.main} into "
             f"{gitops.ticket_branch(item.id)} and run `cont check` again"
         )
+    return commit
 
 
 def _failed_integration(project: Project, item: Item, to: str) -> None:
@@ -202,11 +237,14 @@ def _merged(project: Project, item: Item, to: str) -> None:
     branch = gitops.ticket_branch(item.id)
     if not gitops.branch_exists(project.top, branch):
         raise Refused(f"there is no branch {branch}; nothing shows the work was merged")
-    if not gitops.is_ancestor(project.top, f"refs/heads/{branch}", f"refs/heads/{project.main}"):
+    verified = str(item.meta.get("verified_commit", ""))
+    if gitops.branch_tip(project.top, branch) != verified:
+        raise Refused(f"{branch} changed after verification; its tip is not the verified commit")
+    if not gitops.is_ancestor(project.top, verified, f"refs/heads/{project.main}"):
         raise Refused(f"{branch} is not in {project.main}; merge it first")
 
 
-_TRANSITIONS: dict[tuple[str, str], Callable[[Project, Item, str], None]] = {
+_TRANSITIONS: dict[tuple[str, str], Callable[[Project, Item, str], str | None]] = {
     ("in_progress", "in_review"): _rounds_left,
     ("in_review", "changes_requested"): _failed_in_review,
     ("in_review", "integrating"): _passed_review,
@@ -225,13 +263,13 @@ def _review_path(project: Project, item: Item, round_no: int) -> Path:
     return project.reviews / item.id / f"round-{round_no}.md"
 
 
-def _verdict(project: Project, item: Item) -> str:
-    """Return the verdict of the current round's review, or "" if it has none."""
+def _review(project: Project, item: Item) -> dict:
+    """Return the header of the current round's review, or {} if it has none."""
     path = _review_path(project, item, _round(item))
     if not path.is_file():
-        return ""
+        return {}
     meta, _ = frontmatter.parse(path.read_text(encoding="utf-8"), str(path))
-    return str(meta.get("verdict", ""))
+    return meta
 
 
 def _check_failed(project: Project, item: Item, stage: str) -> bool:
@@ -242,9 +280,7 @@ def _check_failed(project: Project, item: Item, stage: str) -> bool:
 def _tested_commit(project: Project, item: Item, stage: str) -> str:
     """Return the branch tip, if this round's gates passed on exactly that commit."""
     branch = gitops.ticket_branch(item.id)
-    tip = gitops.branch_tip(project.top, branch)
-    if tip is None:
-        raise Refused(f"there is no branch {branch}; run `cont worktree {item.id}`")
+    tip = _branch_tip(project, item)
     record = checks.load_check_record(project, item.id, _round(item), stage)
     if record is None or record.get("ok") is not True:
         raise Refused(f"{item.id} needs a passing {stage} check of round {_round(item)}")

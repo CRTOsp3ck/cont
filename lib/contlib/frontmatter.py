@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-TEXT_KEYS = {"title", "blocked_reason", "builder", "reviewer", "commit"}
+TEXT_KEYS = {"title", "blocked_reason", "builder", "reviewer", "commit", "verified_commit"}
 
 _FENCE = "---"
 _DIGITS = re.compile(r"[0-9]+")
