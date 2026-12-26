@@ -1,0 +1,303 @@
+# cont — autonomous ticket-driven workflow kit for Claude Code
+
+Design, 2026-12-26. Status: **draft, awaiting approval**.
+
+Items marked **[call]** are decisions made by the author of this document, not by the owner. They are open to change at review.
+
+## 1. Intent
+
+The owner wants to hand Claude Code a short brief and have it carry a project from that brief to a finished product, with agents doing the work and the owner stepping in only at set points.
+
+One command, `/cont`, picks the project up from wherever it stopped. Nothing lives in the conversation: all state is in files in the project, so a new session, a crash, or a context reset loses nothing.
+
+The first real use is a pilot: a Unity game built from start to finish through this workflow and released for sale. The pilot exists to **ship a game that earns money**, not only to prove the kit. That fact shapes the design: quality gates, asset licences and human playtests are part of the workflow, not extras.
+
+The kit must not be Unity-only. The same loop has to serve web work, Unreal, robotics and other stacks later.
+
+## 2. Goals
+
+1. `/cont` resumes any project from files on disk, with no reliance on chat history.
+2. Brief → specs (looped until the owner approves) → work breakdown (initiative → epic → task / bug / spike) → build.
+3. Specs are the source of truth. Tickets point at spec sections. Work that disagrees with a spec stops and raises a change request.
+4. Agents run in parallel where it is safe and in a queue where it is not. The owner can watch them in the Claude Code agent panel.
+5. Every ticket is built by one agent and reviewed by a different, fresh agent. Findings go back to the builder; the reviewer checks the fixes. No ticket reaches `done` without a recorded passing review.
+6. Agents follow written coding standards for the stack. Formatters, linters and tests are hard gates, run by machine, not by opinion.
+7. Missing tools on the machine are found and installed as the first step of the workflow, with the owner's consent.
+8. The core is stack-neutral. Everything stack-specific lives in a **pack**.
+9. In the build phase, `/cont` keeps working for hours without the owner. It stops only for the reasons listed in section 10.
+
+## 3. Non-goals (v1)
+
+- Packs other than `unity` and a minimal `generic`. Web, Unreal and robotics packs come later; the pack format must make them cheap to add.
+- Running outside Claude Code (no external daemon, no Agent SDK runner, no CI service).
+- An external tracker (Linear, Jira). Markdown in the repo is the board.
+- A custom dashboard. The Claude Code agent panel, `/tasks`, and the generated `BOARD.md` are the monitoring surface.
+- Tamper-proofing. The guards stop drift and skipped steps by well-meaning agents; they do not defend against an agent that rewrites state through the shell on purpose.
+- Publishing to a store. The kit prepares the release; the owner submits it.
+- Bringing an existing codebase under the workflow with specs written to match code that already exists. v1 can be added to an existing repository (section 8) but treats the job as new work from a brief.
+
+## 4. Anti-goals
+
+Things that would make this a failure even if it runs:
+
+- A ticket marked done that was never independently reviewed, or whose gates never ran.
+- The workflow declaring a game "commercial ready" on an agent's own judgement. Fun, feel and look are judged by the owner at milestone gates.
+- Shipping an asset with no licence record, or one whose licence forbids commercial use.
+- Spending money (paid generation APIs) or installing software without the owner's yes.
+- A board that needs the conversation to make sense of it.
+- Parallel agents corrupting each other's work (merge wrecks in scenes, two Unity editors on one project).
+
+## 5. Constraints found during design
+
+- **Command name.** A plugin skill is invoked as `/plugin:skill`, so the plugin gives `/cont:cont`. The bare `/cont` the owner asked for needs a thin personal skill at `~/.claude/skills/cont/SKILL.md` that hands straight over to the plugin skill. **[call]** Ship that shim and have `cont` setup offer to install it.
+- **Subagents** may spawn subagents up to three levels deep. Plugins can ship agent types in `agents/*.md` (namespaced `cont:<name>`), with `tools`, `model`, `isolation: worktree` and other fields. Plugin agents cannot set their own hooks or permission mode.
+- **Hooks.** A plugin `PreToolUse` hook can block a tool call (exit code 2, or a JSON deny decision). `${CLAUDE_PLUGIN_ROOT}` resolves in hook commands and in skill and agent text, but is not exported to Bash-tool commands.
+- **Local install.** `claude --plugin-dir` for a single session; a local marketplace plus `claude plugin install` for a lasting install.
+- **Unity** keeps one editor per project folder (lock file). A second checkout of the project needs its own multi-gigabyte `Library` import. So Unity-bound work cannot fan out cheaply.
+- **Unity files.** Scenes, prefabs, materials and `.meta` files are YAML text when the project uses Force Text serialisation, but they are tied together by GUIDs and file IDs that are easy to break by hand. Meshes, textures and audio are binary.
+- **Asset creation.** The model cannot produce meshes, textures or audio directly. It can write programs that produce them (Blender Python, shader code, audio synthesis), or call outside generation services.
+- **This machine today:** Homebrew, git, gh, Node 24, Python 3.14, .NET SDK and ffmpeg are present. Unity Hub, a Unity Editor, Blender and git-lfs are not. Apple Silicon, about 526 GB free.
+- **Accounts.** Unity sign-in and licence activation, and later store accounts, can only be done by the owner.
+- **Permissions.** Background agents cannot answer permission prompts, and plugin agents cannot set their own permission mode. Unattended parallel work therefore depends on the mode the owner starts the session in.
+
+## 6. Approaches considered
+
+| | A. Skills + markdown only | B. Skills + markdown + state script | C. Workflow-tool scripts |
+|---|---|---|---|
+| How | `/cont` reads the board and edits it directly | One file per ticket; a small script computes what is ready and refuses invalid status changes | Each phase is a fixed orchestration script |
+| For | Least to build | Board stays valid; "done" is impossible without a review record; parallel rules are explicit | Built-in resume and fan-out |
+| Against | Agents drift, skip gates and damage the board over long runs | More to build first | Heavy on tokens, needs opt-in each run, rigid |
+
+**Chosen by the owner: B.** Dropped before the table: an outside runner (the owner wants everything inside Claude Code) and an external tracker as the board (the owner wants markdown in the project).
+
+## 7. Shape of the kit
+
+A Claude Code plugin named `cont`, developed at `~/dev/cont`. **[call]** on the name and location.
+
+```
+cont/
+  .claude-plugin/plugin.json
+  skills/
+    cont/            the /cont:cont entry point: read state, run the next step
+    cont-specs/      how to draft and revise specs with the owner
+    cont-breakdown/  how to turn approved specs into initiatives, epics, tickets
+    cont-ticket/     the build → review → fix → re-verify cycle
+  agents/
+    spec-writer.md   planner.md   builder.md   reviewer.md
+  hooks/hooks.json   guard on the board folder
+  bin/cont           the state script
+  packs/
+    generic/         unity/
+  shim/cont/SKILL.md the personal skill that gives bare /cont
+```
+
+Three layers, each with one job:
+
+1. **State script (`bin/cont`)** — the only thing that writes the board. Knows nothing about Unity or any stack.
+2. **Skills and agents** — the orchestration: what to do at each phase and who does it.
+3. **Packs** — everything stack-specific: prerequisites, spec templates, standards, gate commands, lanes.
+
+## 8. What lives in a project
+
+```
+docs/
+  project.md            pack, current phase, gate approvals (with dates)
+  brief.md              the owner's brief, as given
+  specs/                source of truth. Names come from the pack (unity: GDD.md, TDD.md)
+    decisions/          dated decision records
+    changes/            spec change requests
+  standards/            coding standards, copied from the pack; the project may amend them
+  board/                written only by the state script
+    BOARD.md            generated overview
+    initiatives/  epics/  tickets/
+  reviews/<ticket-id>/  round-1.md, round-2.md ... one file per review round
+  assets/manifest.md    provenance and licence for every non-code asset
+```
+
+**[call]** The root folder is `docs/` by default and can be set at `init`. `init` only adds files; it refuses to run if any path it would create already exists. That makes the kit safe to add to an existing repository.
+
+A ticket is one markdown file. Its header holds: id, type (`task` | `bug` | `spike`), title, parent epic, status, dependencies, lane, the paths it expects to touch, spec references, and review round count. Its body holds the description and an acceptance checklist that can be checked by running something.
+
+Initiatives and epics are files of the same kind with children instead of acceptance checks. Their status is worked out from their children, never set by hand.
+
+## 9. The state script
+
+Zero dependencies. **[call]** Python 3, standard library only, because Python is present on nearly every dev and robotics machine.
+
+Commands (names may change in the plan):
+
+- `init` — create the `docs/` skeleton for a chosen pack.
+- `doctor` — run the pack's prerequisite checks; report what is present, missing, and manual.
+- `status` — phase, open gates, counts by status, stale claims.
+- `next` — the set of tickets that can start now.
+- `claim <id>`, `move <id> <status>`, `note <id>` — the only ways to change a ticket.
+- `check <id>` — run the pack's gate commands for the ticket's current stage, with per-command time limits from the pack, and record each command, its exit code and its log path against the current round.
+- `new <type>` — create a ticket, epic or initiative with the next id.
+- `gate <name> approve` — record an owner approval. Only the orchestrating session calls this, and only after the owner says yes in chat.
+- `board` — regenerate `BOARD.md`.
+- `validate` — schema, dependency cycles, dangling references, tickets with no spec reference.
+
+**Ticket states**
+
+```
+todo → in_progress → in_review → integrating → verified → done
+            ↑             ↓            ↓
+            └──── changes_requested ←──┘
+any state → blocked (with a reason) → back to where it was
+```
+
+"Ready" is not a stored state; it is computed. `integrating` is used only when the pack names an integration lane (section 12); otherwise a ticket goes from `in_review` straight to `verified`.
+
+**Rules the script enforces**
+
+- A ticket can start only when all its dependencies are `done`.
+- Leaving `in_review` forwards needs a review file for the current round with verdict `pass`, written by an agent other than the builder, and a `check` record for that round in which every gate command for the ticket's lane exited zero. **[call]** The script runs the gate commands itself; a reviewer saying they passed does not count.
+- `integrating → verified` needs a `check` record in which every integration gate exited zero, taken with the branch up to date with the main branch.
+- A ticket in `integrating` counts against the integration lane's limit.
+- `verified → done` happens when the ticket's branch is merged.
+- A fourth review round is refused; the ticket goes to `blocked` for the owner. **[call]** three rounds.
+- `next` never returns two tickets whose declared paths overlap, never exceeds a lane's limit, and never exceeds the overall cap. **[call]** overall cap of 3 builders at once, set in `project.md`.
+
+**Guard.** A plugin `PreToolUse` hook denies Edit and Write calls on `docs/board/**`, with a message pointing at the script. The script writes files itself, so it is not affected.
+
+## 10. Phases
+
+`/cont` reads `docs/project.md`, works out the phase, and does the next thing. In a folder with no `docs/project.md` it starts at phase 0.
+
+| # | Phase | What happens | Ends when |
+|---|---|---|---|
+| 0 | Setup | Ask for the brief and the pack. `init`, `git init` if needed, then `doctor`. List each missing tool with its source and size and install after the owner's yes. Walk the owner through manual steps (Unity sign-in and licence). | `doctor` is clean for the prerequisite groups known so far |
+| 1 | Specs | `spec-writer` drafts the pack's spec documents from the brief, asking the owner questions as needed. Owner reads, comments, repeats. | **Owner approves specs** |
+| 2 | Breakdown | `planner` turns the specs into initiatives → epics → tickets with dependencies, lanes, touched paths and acceptance checks. `validate` must pass. | **Owner approves the board** **[call]** on this gate |
+| 3 | Build | The ticket loop (section 11), milestone by milestone. | A milestone's tickets are all `done` |
+| 4 | Milestone gate | Produce a build. Owner plays or uses it. Feedback becomes bug and task tickets. Back to 3. | **Owner passes the milestone** |
+| 5 | Release prep | Pack-defined release checklist: final build, store assets, licence audit of the asset manifest, credits. | **Owner signs off**; owner submits |
+
+Milestones are initiatives marked as such in the breakdown. For a game, the pack suggests: vertical slice, alpha, beta, release candidate.
+
+**Breakdown scope.** The owner asked for the full granular breakdown before building starts, so phase 2 covers the whole product: every initiative, epic and ticket. **[call]** The board is then kept honest by re-planning: after each milestone gate, and whenever an approved spec changes, the planner revises the tickets that have not started, and the owner approves a summary of what changed rather than the whole board again. Each ticket records the version of the spec sections it points at; `validate` flags tickets whose sections have changed since.
+
+**Prerequisites in stages.** `doctor` runs at the start of every phase, not only phase 0, because some needs are only known later (for a game, the target platform's build tools are known once the GDD is approved). A pack groups its prerequisites so that only the groups in use are required.
+
+**When a run of `/cont` stops:** it reaches an owner gate; nothing is ready (all remaining tickets blocked or waiting); it needs consent for an install or a spend; or it hits the per-run ticket limit in `project.md`, if one is set. On stopping it prints a short status and the one thing it needs from the owner, if anything.
+
+**Long runs.** Between gates there is no time limit by design: the build phase keeps pulling ready tickets until one of the stop reasons above is met. **[call]** The per-run ticket limit is off by default. Three things outside the kit can still end a long run: the account's usage limits, the machine going to sleep (setup tells the owner how to keep it awake), and the session being closed. Nothing is lost in any of these cases; the next `/cont` resumes from the board. If a turn ends early while work remains, `/loop /cont` restarts it; the kit does not build its own scheduler.
+
+**Resume.** A claim records when it was made. On start, a ticket that is `in_progress` or `in_review` with no live agent is a stale claim: the orchestrator looks at the ticket's branch and log, then hands it to a fresh agent to carry on from that point rather than starting again.
+
+## 11. The ticket loop
+
+The main session is the orchestrator. It is the only one that calls `claim`, `move` and `gate`. **[call]** Builders and reviewers are spawned by the orchestrator directly (one level), not by a per-ticket lead agent: this keeps every agent visible in one flat list and keeps status changes in one place.
+
+For each ticket from `next`:
+
+1. **Claim.** Orchestrator claims it and creates branch `cont/<ticket-id>`.
+2. **Build.** A `builder` agent gets the ticket, the spec sections it refers to, and the standards. It works on the branch (in its own worktree where the lane allows), runs the pack's gate commands itself, and commits. It reports what it did and what it could not do.
+3. **Review.** A fresh `reviewer` agent gets the ticket, the spec sections, the standards and the diff — not the builder's account of it. It runs `check` and the acceptance checks itself, reads the change against the standards and the spec, and writes `docs/reviews/<id>/round-N.md`: verdict, findings (each with file, line, severity, what is wrong), and the commands it ran with their results. The reviewer has no edit tools for product code.
+4. **Fix.** On `fail`, the ticket goes to `changes_requested` and the findings go back to the builder (the same agent if still alive, otherwise a fresh one with the ticket log).
+5. **Re-verify.** A reviewer checks each earlier finding is resolved and looks for anything the fixes broke. New round file.
+6. **Integrate** (only in packs with an integration lane). On `pass`, the ticket waits for the integration lane. The orchestrator brings the branch up to date with the main branch, checks it out in the main checkout, and runs the integration gates with `check`. A failure sends the ticket to `changes_requested` with the gate output as the findings.
+7. **Merge.** The orchestrator merges the branch into the main branch locally and moves the ticket to `done`.
+
+**Git behaviour — needs the owner's explicit agreement.** The loop commits and merges on the local repository without asking each time. It never pushes, never rewrites history on the main branch, and never deletes a branch that holds unmerged work.
+
+**Spikes** end in a findings document and proposed tickets, not product code. Their review asks one thing: was the question answered well enough to act on?
+
+**Bugs** found in review stay inside the ticket's rounds. Bugs found later (playtest, a regression) become `bug` tickets under the relevant epic.
+
+**Spec conflicts.** If a builder or reviewer finds the spec wrong or silent on something that matters, the ticket is blocked and a change request is written to `docs/specs/changes/`. **[call]** Changes to product behaviour (the GDD, for a game) need the owner. Changes to technical design (the TDD) may be decided by the orchestrator, recorded in `docs/specs/decisions/`, and are listed for the owner at the next gate.
+
+**Models.** Agents inherit the session's model. **[call]** The reviewer is never given a weaker model than the builder.
+
+## 12. Packs
+
+A pack is a folder with:
+
+- `pack` manifest: name, spec documents it expects, lanes and their limits, gate commands, suggested milestones.
+- `prerequisites`: for each tool — how to detect it, how to install it, where it comes from, rough size, and whether a step is manual.
+- `templates/`: spec documents, ticket bodies, review checklist.
+- `standards/`: coding standards for the stack.
+- `guides/`: how agents should do stack-specific jobs.
+- `release`: the release checklist.
+
+A project may override any pack value in `docs/project.md`.
+
+**Lanes** are how a pack tells the core what can run side by side. Each lane has a limit. The core only knows names and limits. A pack may also name one lane as its **integration lane**: every ticket from any other lane must pass through it, one at a time, before merging. It works as a serial merge queue.
+
+### 12.1 `generic` pack
+
+The fallback so the kit is usable on any codebase from day one. Specs: a product spec and a technical spec. One lane, `code`. Gate commands are empty in the pack and filled in per project during setup (the orchestrator proposes them from what it finds in the repo; the owner confirms). No prerequisite list beyond git.
+
+### 12.2 `unity` pack
+
+**Prerequisites**, in groups. *Base* (needed from phase 0): git-lfs, Unity Hub, a Unity Editor (the current LTS at setup time) with the module to build for the development machine's own desktop platform, Blender (run headless for asset scripts), .NET SDK, ffmpeg. *Per target platform* (needed once the GDD names the platform): the matching editor build modules and outside tools, such as Xcode for iOS or the Android SDK. **[call]** v1 of the pack fills in the base and desktop groups in full; mobile and console groups get their install steps and release checklists when a project first picks them. Installed through Homebrew and the Unity Hub command line where possible. Manual: Unity sign-in and licence activation. The exact Hub commands, the current LTS version and the current Unity licence terms must be checked at build time, not assumed.
+
+**Specs.** `GDD.md` (the game: pillars, loop, content, art and audio direction, platform, monetisation, scope) and `TDD.md` (the build: architecture, project layout, data, tooling, test approach, performance budgets, asset pipeline choices). The GDD template has required sections for **platform, monetisation, art style and asset budget**, because those are the decisions that most affect a game meant to earn money. The art direction must be one the asset pipeline can actually deliver; the spec-writer is told to say so when it is not.
+
+**Lanes.**
+
+| Lane | Limit | What goes in it |
+|---|---|---|
+| `code` | parallel | C# written in a worktree. Checked there with formatter, analysers and plain .NET unit tests. |
+| `asset` | parallel | Models, textures, audio, shaders produced outside the editor. |
+| `docs` | parallel | Spec, store text, credits. |
+| `editor` | 1 | Anything that needs the Unity Editor: scenes, prefabs, imports, EditMode and PlayMode tests, builds. |
+
+Because a worktree has no imported `Library`, a `code` or `asset` ticket is not finished when its worktree checks pass. `editor` is the pack's integration lane. **[call]** After review passes, the ticket's branch is brought up to date with the main branch and checked out in the main checkout (the only one with a `Library`), where Unity compiles it, imports it and runs the Unity tests. Only then is it merged. Tickets that belong to the `editor` lane are built on the main checkout in the first place, so they hold the lane from start to merge. One Unity project, one editor, one queue. The TDD template therefore asks for game logic to sit in plain C# assemblies with no engine dependency where practical, so most of it can be tested in parallel without Unity.
+
+**Driving Unity.** Headless: `-batchmode` with `-executeMethod` calling editor scripts kept in the project, and `-runTests` for tests. Scenes and prefabs are built and changed by editor C# code, not by hand-editing YAML. **[call]** Direct YAML edits are allowed only for small value changes in existing files; GUIDs and `.meta` files are never written by hand. The project is set to Force Text serialisation and visible meta files. Scene and prefab work is `editor` lane only, so it never merges in parallel.
+
+**Assets.** Each asset ticket names a **provider**:
+
+- *Procedural* (default, free): Blender Python for meshes, rigs and simple animation; shader code; textures by code or baking; sound effects and simple music by synthesis.
+- *External generation service* (opt-in): for 3D, images, voice or music. Which services, if any, is decided in the GDD and TDD. Keys come from the owner through environment variables. Each call that costs money needs consent under a budget the owner sets.
+
+Every asset gets a line in `docs/assets/manifest.md`: what it is, how it was made (script or service and prompt), and its licence. Release prep fails if any shipped asset lacks a commercial-use licence record.
+
+**Reviewing assets.** The reviewer renders or captures images of the asset in context and checks them against the art direction and the technical budget (polygon count, texture size, format). This catches broken and off-spec assets. Whether it looks good enough to sell is the owner's call at the milestone gate.
+
+**Gate commands.** Format and analyser checks, plain .NET tests, then in the editor lane: compile, EditMode tests, PlayMode tests, and (at milestones) a player build.
+
+## 13. Standards
+
+Each pack ships written standards. The Unity pack covers C# naming and layout, assembly definitions, no logic in MonoBehaviours where a plain class will do, serialisation rules, allocation rules in hot paths, test expectations, and scene and prefab hygiene. They are copied into `docs/standards/` at setup so the project owns and can amend them.
+
+Standards are enforced in two ways: by machine where a tool can check it (formatter, analysers, tests — these are gate commands), and by the reviewer for the rest. The reviewer's checklist is part of the pack.
+
+## 14. What the owner does
+
+- Starts the session in a permission mode that lets agents work without a prompt at every step (auto mode is the expected choice). **[call]** The kit never changes permission settings or writes allow rules itself; if agents are being stopped by prompts, `/cont` says so and stops.
+- Writes the brief. Answers questions while specs are drafted. **Approves the specs.**
+- **Approves the board.**
+- Says yes or no to installs and to any spend.
+- Signs in to Unity; later, to store accounts.
+- **Plays each milestone build** and gives feedback.
+- Unblocks tickets that hit three review rounds, and rules on product-level spec changes.
+- **Signs off the release** and submits it.
+
+Everything else is the workflow's job.
+
+## 15. How we know the kit works
+
+1. **Script tests.** The state script has its own unit tests: transitions, the review-record rule, dependency and overlap logic, validation.
+2. **Dry run.** A tiny throwaway project on the `generic` pack goes brief → specs → board → three tickets done, each with review files. The session is killed mid-ticket once and `/cont` picks it up correctly.
+3. **Unity smoke test.** On this machine, with a blank Unity project: `doctor` is clean, Unity opens headless, an editor script creates a scene, one EditMode test runs, and a desktop player builds — all through the pack's commands.
+
+**[call]** The build plan for the kit ends at step 3. The pilot game is a separate piece of work that starts straight after, by running `/cont` in an empty folder with the owner's game brief. Nothing about the game needs to be known to build the kit. Pack fixes found during the pilot are expected and go back into the kit.
+
+## 16. Left to the builder
+
+- The exact header format of ticket files and how it is parsed without dependencies.
+- File naming and id formats.
+- How the hook is written, and how the script is reached from skills given that the plugin path is not exported to shell commands.
+- Whether fixes reuse the same builder agent or always start a fresh one.
+- The wording of skills, agent prompts and templates.
+- The layout of the pack manifest.
+- The editor scripts the Unity pack drops into a project.
+
+## 17. Risks
+
+- **Token cost.** Review rounds roughly double or triple the cost of each ticket. The per-run ticket limit and the builder cap are the controls.
+- **Orchestrator context growth** on long runs. Mitigated by keeping all state on disk and keeping agent reports short; a per-ticket lead agent is the fallback if this is not enough.
+- **Asset quality** is the weakest part of "everything generated". The GDD gate is where art direction is matched to what the pipeline can deliver.
+- **Unity headless quirks** (licence activation in batch mode, rendering without a window, import times). The first Unity tickets in the pilot should be spikes that prove the headless loop on this machine.
