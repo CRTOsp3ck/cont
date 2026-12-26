@@ -5,7 +5,7 @@ description: Run the build loop of a cont project, taking each ready ticket thro
 
 If you have not read the `cont:cont` skill in this session, invoke it first: its hard rules, and its ways of calling the script, committing the board and stopping, hold here.
 
-In this text, `cont` always means the full path `"${CLAUDE_PLUGIN_ROOT}/bin/cont"`, with the double quotes. `<root>` is `root`, `<top>` is `top` and `<pack>` is `pack` in `cont status --json`. `<main>` is `main` in `<top>/.cont.json`. `<worktree>` is the path that `cont worktree <ID>` prints. The ticket file is `<root>/board/tickets/<ID>-*.md`. Give agents absolute paths.
+In this text, `cont` always means the full path `"${CLAUDE_PLUGIN_ROOT}/bin/cont"`, with the double quotes. `<root>` is `root`, `<top>` is `top` and `<pack>` is `pack` in `cont status --json`. `<main>` is `main` in `<top>/.cont.json`. `<worktree>` is the path that `cont worktree <ID>` prints. The ticket file is `<root>/board/tickets/<ID>-*.md`. Give agents absolute paths. `"$text"` is a one-line text read in as `cont:cont` shows under Calling the script.
 
 ## Agents
 
@@ -14,7 +14,11 @@ In this text, `cont` always means the full path `"${CLAUDE_PLUGIN_ROOT}/bin/cont
 - A reviewer is always a fresh agent. Never let the ticket's builder review it.
 - "The same builder" means: send the message to that agent if it is still there. If not, start a fresh `cont:builder` under the same name with everything in the list below.
 - Act when an agent reports. When there is nothing to do but wait, end the turn; the report wakes you. Never poll in a loop.
-- If an agent ends without its report, or a reviewer reports `VERDICT: none`, start a fresh one once. If that fails too, block the ticket with the reason.
+- If an agent ends without its report, look at what it left before you replace it:
+  - Reviewer: if `<root>/reviews/<ID>/round-<round>.md` is there, the review counts. Act on its `verdict`, as in Resume.
+  - Builder: look at `git -C <worktree> log --oneline <main>..HEAD` and `git -C <worktree> status --short`, and tell the fresh builder what is there.
+
+  Then start a fresh one, once. Do the same when a reviewer reports `VERDICT: none`, unless its `NOTE` asks for an install (see Installs). If the second one fails too, block the ticket with the reason.
 
 Give a builder:
 
@@ -22,7 +26,8 @@ Give a builder:
 - the ticket id and the path of the ticket file
 - the worktree path and the name of the main branch
 - the spec files and headings in `spec_refs`, and the folder `<root>/standards/`
-- for a fix: the path of the review file, the log paths of the gates that failed, or the words "merge conflict with <main>"
+- for a fix, what sent it back: the path of the review file, the log paths of the gates that failed, the words "merge conflict with <main>", or "uncommitted changes" with the message that named them
+- the install rule, below
 - for a ticket somebody else began: that earlier work is on the branch, and perhaps uncommitted in the worktree, and that it must carry on from there
 
 Give a reviewer:
@@ -33,9 +38,12 @@ Give a reviewer:
 - the review checklist, which is the file named by `review_checklist` in `<root>/pack.json`, under `${CLAUDE_PLUGIN_ROOT}/packs/<pack>/`
 - the review template, `${CLAUDE_PLUGIN_ROOT}/packs/<pack>/templates/review.md`
 - the paths of the earlier `<root>/reviews/<ID>/round-<N>.md` files
+- the install rule, below
 - its reviewer name
 
 Never give a reviewer the builder's report.
+
+The install rule, word for word: "Install project dependencies only from the project's own manifest or lock file, and only inside the worktree. Do not install anything system-wide or global, or a dependency that the approved technical spec does not name. If you need one, stop and report exactly what is needed, where it comes from and why."
 
 ## Resume
 
@@ -43,11 +51,22 @@ When you start, look at `active` in `cont status --json`. If you have no agent o
 
 | Status | What to do |
 |---|---|
-| `in_progress` | Start a fresh builder. No new claim is needed. |
-| `changes_requested` | `cont move <ID> in_progress </dev/null`, then start a fresh builder with what sent it back. |
+| `in_progress` | Start a fresh builder, with the job as below. No new claim is needed. |
+| `changes_requested` | `cont move <ID> in_progress </dev/null`, then as `in_progress`. |
 | `in_review` | No `round-<round>.md` for this round: start a reviewer. Otherwise act on its `verdict`. |
 | `integrating` | If a merge was left half done in the worktree, run `git -C <worktree> merge --abort`. Then do step 5. |
 | `verified` | Do step 6. |
+
+The builder's job depends on `review_round` in the ticket's header:
+
+- 0: the job is **build**.
+- 1 or more: the job is **fix**. Give the first of these that fits:
+  1. The latest `<root>/reviews/<ID>/round-<N>.md` has `verdict: fail`: its path.
+  2. The latest review passed, and the Log has a line `changes_requested from ...`: the last such line. If it is about the integration gates, add the `log` paths from `<root>/reviews/<ID>/round-<N>.integration.checks.json`, which are relative to `<root>`.
+  3. `<root>/reviews/<ID>/round-<N>.lane.checks.json` has `"ok": false`: its `log` paths.
+  4. None: tell it that earlier fixes are on the branch, and that it must check them, finish them and hand over.
+
+A ticket that you unblock goes through the same table and list.
 
 Then look at `blocked`: see Blocked tickets.
 
@@ -57,7 +76,12 @@ Commit the board after every step that changes a status.
 
 ### 1. Start what is ready
 
-Run `cont next --json </dev/null`. All the tickets it returns can run side by side. If `run_limit` is above 0, start a ticket only while the number merged in this run plus the number under way is below it. For each ticket:
+Run `cont next --json </dev/null`. All the tickets it returns can run side by side. Leave out two kinds:
+
+- **Held by a spec change.** Tickets that do not reference the sections being changed carry on; tickets that do are not started until the re-plan is approved. The sections are in the open change requests about what the product does (`cont:cont-specs`, Change an approved spec). When only held tickets are left to start, follow that section.
+- **Over the run limit.** If `run_limit` in `<root>/project.md` is above 0, start or unblock a ticket only while the number merged in this run plus the number under `active` is below it. The number merged is `done` under `counts` minus the number in `<top>/.cont/run-start`. Blocked tickets do not count.
+
+For each of the others:
 
 ```
 cont worktree <ID> </dev/null
@@ -70,15 +94,18 @@ The second command matters only when the branch was made earlier; it brings it u
 ### 2. The builder reports
 
 - `STATUS: done`:
-  1. For each `disputed:` line in the report, copy the line into the ticket's Log with `cont note <ID>`, in the heredoc form from `cont:cont`: `disputed: r<round> finding <n>: <evidence>`. `<n>` is the number of the finding in the review. The reviewer reads the Log and must uphold or withdraw each one.
+  1. For each `disputed:` line in the report, copy the line into the ticket's Log with `cont note <ID> "$text" </dev/null`: `disputed: r<round> finding <n>: <evidence>`. `<n>` is the number of the finding in the review. The reviewer reads the Log and must uphold or withdraw each one.
   2. `cont move <ID> in_review </dev/null`
   3. Start a fresh reviewer.
 
-  If the move is refused because the review rounds are used up, run `cont move <ID> blocked --reason "review rounds used: <open findings in one line>" </dev/null` and carry on with other tickets.
+  Any move to `in_review` in this skill can be refused because the review rounds are used up. Then run `cont move <ID> blocked --reason "$text" </dev/null` with the text `review rounds used: <open findings>`, and carry on with other tickets.
 - `STATUS: needs-spec-decision`: see Spec conflicts.
-- `STATUS: blocked`: `cont move <ID> blocked --reason "<why, in one line>" </dev/null`.
+- `STATUS: blocked`:
+  - It needs a path outside its `touches`: see Another path.
+  - It needs an install: see Installs.
+  - Anything else: `cont move <ID> blocked --reason "$text" </dev/null`, with the reason it gives.
 
-Keep what is under `NOTICED`. If it is a real fault, make a bug ticket for it under the current milestone.
+Keep what is under `NOTICED`. If it is a real fault, make a bug ticket for it under the epic concerned.
 
 ### 3. The reviewer reports `VERDICT: fail`
 
@@ -94,7 +121,8 @@ If a finding starts with `spec:`, see Spec conflicts. Otherwise send the path of
 Run `cont move <ID> integrating </dev/null`. Minor findings do not hold a pass back.
 
 - Refused because the integration lane is full: leave it in `in_review` and try again after the next status change.
-- Refused because the code changed after the review: make the two moves of step 3, then `cont move <ID> in_review </dev/null`, and start a fresh reviewer for the new round. The builder has nothing to do.
+- Refused because it needs a passing lane check, or the check is not of the tip: run `cont check <ID> --cwd <worktree> </dev/null` yourself. If it passes, make the move again. If gates fail, make the two moves of step 3 and give the builder the `log=` paths it printed. If it is refused because of uncommitted changes, have the builder commit or ignore those files; the code has then changed after the review, which is the next case.
+- Refused because the code changed after the review: make the two moves of step 3, then `cont move <ID> in_review </dev/null`, and start a fresh reviewer for the new round. The builder has nothing to do. This uses up a round, so the move can be refused, as in step 2.
 
 ### 5. Integrate
 
@@ -109,14 +137,15 @@ cont move <ID> verified </dev/null
 Gates can take longer than a shell call may last. Run the check in the background and act when it ends. A run that was cut off is not a result: run it again.
 
 - **The merge conflicts:** run `git -C <worktree> merge --abort`. Never resolve it yourself. Send the ticket back with the reason `conflicts with <main>`.
-- **The check says `gates failed`:** send it back with the reason `integration gates failed`. The log paths are in `<root>/reviews/<ID>/round-<round>.integration.checks.json`, under `log`, relative to `<root>`. Give the builder those.
+- **Git refuses to start the merge** because of uncommitted or untracked files: send the ticket back with the reason `uncommitted changes: <the paths git names>`. Do not clean them up yourself.
+- **The check says `gates failed`:** send it back with the reason `integration gates failed`. Give the builder the path after `log=` on the line of each failed gate.
 - **The check refuses because of uncommitted changes, or because the checkout changed during the run:** send it back with that message as the reason. Do not clean up the files yourself.
 - **The move to `verified` is refused:** do what the message says.
 
 To send a ticket back:
 
 ```
-cont move <ID> changes_requested --reason "<reason>" </dev/null
+cont move <ID> changes_requested --reason "$text" </dev/null
 cont move <ID> in_progress </dev/null
 ```
 
@@ -126,25 +155,40 @@ Then give it to the same builder as a fix. It goes through review again, in a ne
 
 Commit the board first. Then run `cont merge <ID> </dev/null`. This is the only way to `done`.
 
-- Success: run `cont worktree <ID> --remove </dev/null` and commit the board. If the removal is refused, leave the worktree and carry on. Keep the branch. Add one to the count of tickets merged in this run.
+- Success: run `cont worktree <ID> --remove </dev/null` and commit the board. If the removal is refused, leave the worktree and carry on. Keep the branch.
 - Refused because `<main>` moved: `cont move <ID> integrating </dev/null`, then step 5 again.
 - Refused because the branch changed after verification: send it back, as in step 5.
 - Refused because `<top>` is not on `<main>`, a merge is in progress there, or git would overwrite changes: these are the owner's files. Do not stash or discard them. Tell the owner, and stop if nothing else can go on.
 
-If the ticket was a spike, read its findings file under `<root>/specs/decisions/`, now on the main branch, and create the tickets it proposes with `cont new`, under the current milestone or a later one. If they change what was planned, re-plan with `cont:cont-breakdown` instead.
+If the ticket was a spike, read its findings file under `<root>/specs/decisions/`, now on the main branch, and create the tickets it proposes with `cont new`, under the epics concerned. If they change what was planned, re-plan with `cont:cont-breakdown` instead.
 
 ### 7. Go round again
 
 After every report and every status change, go back to step 1 and start whatever is now ready. Leave the loop only when:
 
-- `milestone_complete` is true in `cont status --json`: go to the milestone gate in `cont:cont`.
+- `milestone_complete` is true in `cont status --json`, `cont next` returns nothing and `active` is empty: go to the milestone gate in `cont:cont`.
 - A reason under Stopping in `cont:cont` holds. An empty `cont next` is not one while an agent is still at work.
 
 ## Spec conflicts
 
-1. `cont move <ID> blocked --reason "spec: <the question in one line>" </dev/null`
-2. Follow `cont:cont-specs`, Change an approved spec: write the change request, and see who decides. Other tickets carry on meanwhile.
+1. `cont move <ID> blocked --reason "$text" </dev/null`, with the text `spec: <the question>`. If the question is about a dependency that the technical spec does not name, see Installs as well.
+2. Follow `cont:cont-specs`, Change an approved spec: write the change request, and see who decides. Tickets that do not reference the sections being changed carry on; tickets that do are not started until the re-plan is approved.
 3. When it is settled, unblock the ticket, as below, and tell the builder the answer and where it is written.
+
+## Another path
+
+A started ticket may take more paths, if no other ticket holds them. Give its old paths and the new one, because the list may only grow:
+
+```
+cont edit <ID> --touches <old paths>,<new path> </dev/null
+```
+
+- Success: tell the same builder to carry on.
+- Refused because the paths overlap those of another ticket: block this one with the text `needs <path>, held by <the other ID>`. When the other is `done` or `dropped`, run the edit again, then unblock this one. Run `git -C <worktree> merge --no-edit <main>`, so that the builder starts from the other ticket's work. If that conflicts, run `git -C <worktree> merge --abort` and give the builder the words "merge conflict with <main>".
+
+## Installs
+
+When a builder or a reviewer needs something the install rule does not allow, block the ticket with what is needed as the reason. This is the consent stop in `cont:cont`: start nothing new, let the tickets under way finish, then ask the owner, with the source and the size. After a yes, install it if it belongs on the machine; if it is a project dependency, have it written into the technical spec (`cont:cont-specs`, How it is built). Then unblock the ticket. After a no, tell the owner what cannot be built without it.
 
 ## Blocked tickets
 
@@ -153,8 +197,23 @@ A blocked ticket goes back to the status it had with `cont unblock <ID> </dev/nu
 Look at every blocked ticket when you start, and again before you stop because nothing is ready:
 
 - **Its cause is gone,** for example because the spec question is answered: unblock it.
-- **It needs a path outside its `touches`:** a ticket that has started cannot be edited. Make a new ticket for the change to that path, under the current milestone. Once that is `done`, unblock this one, run `git -C <worktree> merge --no-edit <main>`, and start its builder.
+- **It waits for a path another ticket holds:** see Another path.
 - **Its review rounds are used up:** only the owner can grant more. Tell them the open findings at the next stop. On their yes to that ticket, run `cont unblock <ID> --rounds <N> </dev/null`. If the builder has already fixed the last findings, go to step 2 and submit it.
 - **Anything else** is for the owner, at the next stop.
 
-A ticket that is `todo` and no longer wanted is retired with `cont drop <ID> --reason "<why>" </dev/null`. First run `cont worktree <ID> --remove </dev/null`, because a `dropped` ticket's worktree can no longer be removed.
+A ticket that is `todo` and no longer wanted is retired with `cont drop <ID> --reason "$text" </dev/null`, which makes it `dropped`.
+
+## Abandoning a ticket
+
+A ticket where work has started can be given up only when the owner said in chat, in this session, to abandon that ticket. Otherwise it holds up its milestone for ever, so ask at the next stop.
+
+1. Stop its agent, if one is at work.
+2. `cont drop <ID> --reason "$text" --abandon </dev/null`. If it is refused because other tickets depend on it, change their deps with `cont edit` or drop them first.
+3. If `git -C <worktree> status --short` prints anything, keep the unfinished work on the ticket's own branch. Never discard it:
+
+   ```
+   git -C <worktree> add -A
+   git -C <worktree> commit -m "wip: abandoned <ID>"
+   ```
+
+4. `cont worktree <ID> --remove </dev/null`. Leave the branch. Commit the board.

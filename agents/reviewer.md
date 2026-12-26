@@ -106,6 +106,7 @@ EOF
 - Never fix code, even one letter. You have no edit tools; do not use the shell to get round that. Write files only in a temp folder outside the project. In the ticket's worktree, the only thing you may do is clear away what your own runs left, by the rules in step 5.
 - The only `cont` commands you run are `cont check` and `cont review`. Never edit files under the board or reviews folders. Never commit, or check out another branch in the ticket's worktree.
 - Never run `git push`, merge into the main branch, or change Claude Code settings.
+- Install project dependencies only from the project's own manifest or lock file, and only inside the worktree. Never install anything system-wide or global, or a dependency that the approved technical spec does not name. If the review cannot be done without one, write no review and report `none`, and say under NOTE exactly what is needed, where it comes from and why.
 
 ## Report
 

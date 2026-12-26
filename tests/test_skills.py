@@ -75,6 +75,36 @@ class SkillsTest(unittest.TestCase):
     def test_shim_hands_over_to_the_entry_skill(self):
         self.assertIn("cont:cont", SHIM.read_text(encoding="utf-8"))
 
+    def test_hard_rules_name_every_command_that_needs_the_owners_yes(self):
+        text = skill_path("cont").read_text(encoding="utf-8")
+        rules = text.partition("## Hard rules")[2].partition("\n## ")[0]
+        for command in ("cont gate approve", "cont unblock --rounds", "cont drop --abandon"):
+            with self.subTest(command=command):
+                self.assertIn(command, rules)
+
+    def test_work_rounds_for_closed_gaps_are_gone(self):
+        gone = ("no way back", "finished ones too", "cannot be edited", "can no longer be removed")
+        for path in (*map(skill_path, SKILLS), REPO / "agents" / "planner.md"):
+            text = path.read_text(encoding="utf-8")
+            for words in gone:
+                with self.subTest(path=path.relative_to(REPO), words=words):
+                    self.assertNotIn(words, text)
+
+    def test_agents_that_run_project_code_are_told_the_install_rule(self):
+        rule = "project's own manifest or lock file, and only inside the worktree"
+        paths = (
+            skill_path("cont-ticket"), REPO / "agents/builder.md", REPO / "agents/reviewer.md",
+        )
+        for path in paths:
+            with self.subTest(path=path.relative_to(REPO)):
+                self.assertIn(rule, path.read_text(encoding="utf-8"))
+
+    def test_no_text_is_quoted_with_a_heredoc_inside_a_substitution(self):
+        # The bash 3.2 that macOS ships cannot parse quotes in one.
+        for path in (*map(skill_path, SKILLS), *sorted((REPO / "agents").glob("*.md"))):
+            with self.subTest(path=path.relative_to(REPO)):
+                self.assertNotRegex(path.read_text(encoding="utf-8"), r"\$\(cat +<<")
+
     def test_ticket_skill_names_every_status(self):
         code = code_in(skill_path("cont-ticket").read_text(encoding="utf-8"))
         words = {word for text in code for word in re.findall(r"[a-z_]+", text)}

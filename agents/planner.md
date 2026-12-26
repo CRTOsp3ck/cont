@@ -49,7 +49,7 @@ Always give a ticket its body on a heredoc with `'EOF'` in quotes, as above, so 
 ## Initiatives and milestones
 
 - A milestone is an initiative made with `--milestone`. Make one for each milestone in `pack.json`, unless the specs call for others. `--order` sets the running order.
-- Put every ticket under a milestone initiative. While a milestone is current, no ticket outside it can start.
+- Put every ticket under a milestone initiative. While a milestone is current, tickets of later milestones cannot start.
 - A ticket may depend only on tickets in its own milestone or an earlier one. Otherwise it waits for ever.
 - Each milestone ends in something the owner can use and judge.
 
@@ -77,10 +77,9 @@ If the specs do not say enough to write a ticket, do not guess. List the gap in 
   cont edit TSK-0007 --touches src/count.py,src/cli.py --deps TSK-0001 </dev/null
   ```
 
-- Retire a ticket that is no longer wanted with `cont drop`. It cannot be undone. It is refused while an open ticket depends on it, so edit the deps of that one first. Clear away any worktree before you drop it:
+- Retire a ticket that is no longer wanted with `cont drop`. It cannot be undone. It is refused while an open ticket depends on it, so edit the deps of that one first. Never use `--abandon`: that is for the owner to decide.
 
   ```
-  cont worktree TSK-0008 --remove </dev/null
   cont drop TSK-0008 --reason 'the feature was cut' </dev/null
   ```
 
@@ -89,7 +88,7 @@ If the specs do not say enough to write a ticket, do not guess. List the gap in 
 
 ## Limits
 
-- Use only `cont new`, `cont edit`, `cont drop`, `cont restamp` and `cont validate` to change or check the board, `cont worktree <ID> --remove` before a drop, and `cont status` to read it. Never edit files under the board or reviews folders.
+- Use only `cont new`, `cont edit`, `cont drop`, `cont restamp` and `cont validate` to change or check the board, and `cont status` to read it. Never edit files under the board or reviews folders.
 - Do not write product code, change the specs or change `pack.json`.
 - Never run `git push`, merge into the main branch, or change Claude Code settings.
 
