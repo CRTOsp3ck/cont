@@ -13,6 +13,8 @@ from pathlib import Path
 
 from helpers import GIT_ENV, cont, make_project, set_gates
 
+from contlib import frontmatter
+
 SPEC = "# Product\n\n## Count lines\n\nIt counts.\n\n## Count words\n\nIt counts.\n\n## Totals\n\nIt adds.\n"
 
 
@@ -115,10 +117,15 @@ class Run:
         )
         self.commit_board()
 
-    def finish(self, worktree: Path, ticket: str) -> bool:
-        """Integrate and merge a passed ticket. Return whether main had to be merged in."""
+    def finish(self, worktree: Path, ticket: str, waiting: str = "") -> bool:
+        """Integrate and merge a passed ticket. Return whether main had to be merged in.
+
+        `waiting` is a ticket that depends on this one, so must not be offered before the merge.
+        """
         self.ok("move", ticket, "integrating")
         self.commit_board()
+        if waiting:
+            self.test.assertNotIn(waiting, self.next_ids())
         behind = bool(self.git("log", "--oneline", "HEAD..main", "--", "src", cwd=worktree))
         if behind:
             self.ok("check", ticket, "--stage", "integration", "--cwd", str(worktree))
@@ -127,6 +134,8 @@ class Run:
         self.ok("check", ticket, "--stage", "integration", "--cwd", str(worktree))
         self.ok("move", ticket, "verified")
         self.commit_board()
+        if waiting:
+            self.test.assertNotIn(waiting, self.next_ids())
         self.refused("only `cont merge", "move", ticket, "done")
         self.ok("merge", ticket)
         self.ok("worktree", ticket, "--remove")
@@ -168,7 +177,7 @@ class EndToEndTest(unittest.TestCase):
 
         run.refused("still has", "gate", "approve", milestone_gate)
         self.assertNotIn(third, run.next_ids())
-        self.assertFalse(run.finish(one, first))
+        self.assertFalse(run.finish(one, first, waiting=third))
         self.assertEqual(run.next_ids(), [third])
         # Main now holds ticket 1's code, which ticket 2's branch lacks.
         self.assertTrue(run.finish(two, second))
@@ -230,6 +239,12 @@ class EndToEndTest(unittest.TestCase):
             "--deps", first, "--touches", "src/words,src/chars",
         )
         run.ok("drop", third, "--reason", "totals are not wanted")
+        run.refused("has not approved: board", "phase", "build")
+        path = next((run.docs / "board/tickets").glob(f"{second}-*.md"))
+        meta, _ = frontmatter.parse(path.read_text(encoding="utf-8"), str(path))
+        self.assertEqual(meta["title"], "Count words and characters")
+        self.assertEqual(meta["deps"], [first])
+        self.assertEqual(meta["touches"], ["src/words", "src/chars"])
         run.ok("gate", "approve", "board")
         run.ok("phase", "build")
         run.commit_board()

@@ -32,7 +32,7 @@ Two steps are optional and yours to take. You can install the plugin from this f
 | `release` | Work through the release checklist. You sign it off. |
 | `done` | Finished. New work goes back to an earlier phase. |
 
-You have three gates that come once each: **specs**, **board** and **release**. There is also one for every milestone. You are also asked before anything is installed outside the project or money is spent.
+You have three gates that come once each: **specs**, **board** and **release**. There is also one for every milestone. You are also asked before anything is installed outside the project, before any dependency that the approved technical spec does not name is added (even inside the project), and before money is spent.
 
 ## A run
 
@@ -58,7 +58,7 @@ A ticket can also go back to `changes_requested`, be `blocked` for a while, or b
 
 ## Commands
 
-The skills call the script for you. To run it yourself, use `bin/cont` from inside your project. `cont --help` and `cont --version` also work.
+The skills call the script for you. It is in the plugin folder, not in your project. To run it yourself, go into your project and give its full path, such as `/path/to/cont/bin/cont status`. In the table below, `cont` stands for that path. `cont --help` and `cont --version` also work.
 
 | Command | What it does |
 |---|---|
