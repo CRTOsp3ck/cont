@@ -2,20 +2,43 @@
 from __future__ import annotations
 
 import argparse
+import sys
+from pathlib import Path
 from typing import Callable
 
-from contlib import __version__
+from contlib import __version__, frontmatter, store
+
+_PACKS = Path(__file__).resolve().parents[2] / "packs"
 
 # Command name to handler. A handler takes the parsed arguments and returns an exit code.
 COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {}
+
+
+def _init(args: argparse.Namespace) -> int:
+    pack_dir = _PACKS / args.pack
+    # A pack is a plain folder name, never a path.
+    if args.pack != Path(args.pack).name or not (pack_dir / "pack.json").is_file():
+        raise store.BadUsage(f"unknown pack: {args.pack}")
+    project = store.init_project(Path.cwd(), pack_dir, args.root)
+    print(f"created a cont project in {project.root}")
+    return 0
+
+
+COMMANDS["init"] = _init
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cont")
     parser.add_argument("--version", action="version", version=f"cont {__version__}")
     subparsers = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
+    commands = {}
     for name, handler in COMMANDS.items():
-        subparsers.add_parser(name).set_defaults(handler=handler)
+        commands[name] = subparsers.add_parser(name)
+        commands[name].set_defaults(handler=handler)
+    commands["init"].add_argument("--pack", required=True, metavar="NAME")
+    commands["init"].add_argument(
+        "--root", default="docs", metavar="DIR", help="relative to the top of the project"
+    )
     return parser
 
 
@@ -24,4 +47,18 @@ def main(argv: list[str] | None = None) -> int:
         args = build_parser().parse_args(argv)
     except SystemExit as exit_request:  # argparse exits on --version, --help and bad usage
         return int(exit_request.code or 0)
-    return args.handler(args)
+    try:
+        return args.handler(args)
+    except store.Refused as error:
+        print(f"refused: {error}", file=sys.stderr)
+        return 1
+    except (
+        store.NotAProject,
+        store.BadUsage,
+        frontmatter.HeaderError,
+        frontmatter.HeaderValueError,
+        OSError,
+        UnicodeError,
+    ) as error:
+        print(f"cont: {error}", file=sys.stderr)
+        return 2

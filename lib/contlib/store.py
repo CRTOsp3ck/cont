@@ -1,0 +1,211 @@
+"""Finding the project from any folder, writing its files safely and creating it."""
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import stat
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterator
+
+from contlib import frontmatter
+
+MARKER = ".cont.json"
+WORKTREES = ".cont"
+
+# What init creates under the root. It refuses if any of these is already there.
+_ROOT_TARGETS = (
+    "project.md", "brief.md", "pack.json", "standards",
+    "specs", "board", "reviews", "assets",
+)
+_EMPTY_FOLDERS = (
+    "specs/decisions", "specs/changes",
+    "board/initiatives", "board/epics", "board/tickets", "reviews",
+)
+
+
+class NotAProject(Exception):
+    """There is no readable cont project here."""
+
+
+class Refused(Exception):
+    """A rule does not allow what was asked."""
+
+
+class BadUsage(Exception):
+    """An argument cannot be used."""
+
+
+@dataclass
+class Project:
+    top: Path  # the primary checkout
+    root: Path
+    board: Path
+    reviews: Path
+    specs: Path
+    main: str
+    meta: dict  # header of project.md
+    pack: dict
+
+
+def _git(cwd: Path, *args: str) -> str | None:
+    """Return git's output, or None if git reports a failure."""
+    result = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+    return result.stdout.rstrip("\n") if result.returncode == 0 else None
+
+
+def _primary_checkout(start: Path) -> Path | None:
+    common = _git(start, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    # Bare repos and submodules keep their git folder elsewhere, so its parent is no checkout.
+    if common is None or Path(common).name != ".git":
+        return None
+    return Path(common).parent.resolve()
+
+
+def find_project(start: Path) -> Project:
+    """Load the project of the primary checkout that `start` belongs to."""
+    top = _primary_checkout(start)
+    if top is None:
+        raise NotAProject(f"{start} is not inside a git checkout")
+    marker_path = top / MARKER
+    if not marker_path.is_file():
+        raise NotAProject(f"no cont project at {top}; run `cont init` first")
+    marker = _read_json(marker_path)
+    try:
+        root = top / marker["root"]
+        main = marker["main"]
+    except (KeyError, TypeError):
+        raise NotAProject(f"{marker_path}: needs `root` and `main`") from None
+    project_file = root / "project.md"
+    meta, _ = frontmatter.parse(project_file.read_text(encoding="utf-8"), str(project_file))
+    return Project(
+        top=top,
+        root=root,
+        board=root / "board",
+        reviews=root / "reviews",
+        specs=root / "specs",
+        main=main,
+        meta=meta,
+        pack=_read_json(root / "pack.json"),
+    )
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise NotAProject(f"{path}: {error}") from None
+
+
+def write_atomic(path: Path, text: str) -> None:
+    """Replace the file in one step, so a failure leaves the old content."""
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mask = os.umask(0)
+        os.umask(mask)
+        mode = 0o666 & ~mask
+    handle, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            os.fchmod(stream.fileno(), mode)  # mkstemp makes files only the owner can read
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp)
+        raise
+
+
+@contextlib.contextmanager
+def board_lock(project: Project) -> Iterator[None]:
+    """Hold the board for this process alone. A second holder waits."""
+    with open(project.board / ".lock", "a") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        yield  # closing the file releases the lock
+
+
+def save_project_meta(project: Project) -> None:
+    """Write `project.meta` back to project.md, keeping its body."""
+    path = project.root / "project.md"
+    _, body = frontmatter.parse(path.read_text(encoding="utf-8"), str(path))
+    write_atomic(path, frontmatter.dump(project.meta, body))
+
+
+def init_project(start: Path, pack_dir: Path, root_arg: str) -> Project:
+    """Create the project skeleton in the primary checkout. Only adds files."""
+    top = _primary_checkout(start)
+    if top is None:
+        raise Refused(f"{start} is not inside a git checkout; run `git init` first")
+    main = _git(top, "symbolic-ref", "--short", "HEAD")
+    if main is None:
+        raise Refused("no branch is checked out; switch to your main branch first")
+    root = _root_inside(top, root_arg)
+
+    for folder in (root, *root.parents):
+        if folder == top:
+            break
+        if os.path.lexists(folder) and not folder.is_dir():
+            raise Refused(f"{folder} is not a folder")
+    targets = [top / MARKER, top / WORKTREES, *(root / name for name in _ROOT_TARGETS)]
+    for target in targets:
+        if os.path.lexists(target):
+            raise Refused(f"{target} already exists")
+
+    files = _skeleton(pack_dir)  # read the pack in full before writing anything
+    try:
+        (top / WORKTREES).mkdir()  # also stops a second init running at the same time
+    except FileExistsError:
+        raise Refused(f"{top / WORKTREES} already exists") from None
+    write_atomic(top / WORKTREES / ".gitignore", "*\n")
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        write_atomic(root / name, text)
+    # Written last: a half-made skeleton is never taken for a project.
+    marker = {"version": 1, "root": root.relative_to(top).as_posix(), "main": main}
+    write_atomic(top / MARKER, json.dumps(marker, indent=2) + "\n")
+    return find_project(top)
+
+
+def _root_inside(top: Path, root_arg: str) -> Path:
+    root = (top / root_arg).resolve()
+    if Path(root_arg).is_absolute() or (root != top and top not in root.parents):
+        raise BadUsage(f"--root must be a relative path inside the project: {root_arg}")
+    if root != top and root.relative_to(top).parts[0] in (".git", WORKTREES):
+        raise BadUsage(f"--root cannot be inside .git or {WORKTREES}: {root_arg}")
+    return root
+
+
+def _skeleton(pack_dir: Path) -> dict[str, str]:
+    """Return every file under the root, as relative path to content."""
+    header = {
+        "pack": pack_dir.name,
+        "phase": "setup",
+        "milestone": "",
+        "max_parallel": 3,
+        "run_limit": 0,
+        "groups": ["base"],
+    }
+    files = {
+        "project.md": frontmatter.dump(header, "This file is managed by cont.\n"),
+        "brief.md": "# Brief\n",
+        "pack.json": (pack_dir / "pack.json").read_text(encoding="utf-8"),
+        "board/.gitignore": ".lock\n",
+        "board/BOARD.md": "# Board\n",
+        "assets/manifest.md": "# Asset manifest\n",
+    }
+    standards = pack_dir / "standards"
+    for path in sorted(standards.rglob("*")):
+        if path.is_file():
+            name = path.relative_to(pack_dir).as_posix()
+            files[name] = path.read_text(encoding="utf-8")
+    if not any(name.startswith("standards/") for name in files):
+        files["standards/.gitkeep"] = ""
+    files.update({f"{folder}/.gitkeep": "" for folder in _EMPTY_FOLDERS})
+    return files
