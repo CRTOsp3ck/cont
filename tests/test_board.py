@@ -5,8 +5,10 @@ import unittest
 from datetime import date
 from pathlib import Path
 
-from helpers import add_ticket, cont, frontmatter, make_project, set_gates, set_status
-from test_ready import set_lanes, set_project, set_ticket
+from helpers import (
+    add_ticket, cont, frontmatter, make_project, set_gates, set_project, set_status,
+)
+from test_ready import set_lanes, set_ticket
 
 from contlib import board, store
 
@@ -50,6 +52,7 @@ class BoardCase(unittest.TestCase):
 class StatusTests(BoardCase):
     def test_status_json_shape(self) -> None:
         busy, stuck = add_ticket(self.top), add_ticket(self.top)
+        set_project(self.top, phase="build")
         self.ok("claim", busy, "--builder", "b1")
         self.ok("move", stuck, "blocked", "--reason", "needs art")
         report = self.status()
@@ -60,7 +63,7 @@ class StatusTests(BoardCase):
         )
         self.assertEqual(report["top"], str(self.top))
         self.assertEqual(report["root"], str(self.top / "docs"))
-        self.assertEqual((report["pack"], report["phase"]), ("generic", "setup"))
+        self.assertEqual((report["pack"], report["phase"]), ("generic", "build"))
         self.assertEqual((report["milestone"], report["milestone_complete"]), ("", False))
         self.assertEqual(report["gates"], {})
         self.assertEqual(
@@ -83,16 +86,19 @@ class StatusTests(BoardCase):
 
     def test_status_text(self) -> None:
         tid = add_ticket(self.top)
-        self.ok("claim", tid, "--builder", "b1")
+        set_project(self.top, phase="specs")
         self.ok("gate", "approve", "specs")
+        set_project(self.top, phase="build")
+        self.ok("claim", tid, "--builder", "b1")
         text = self.ok("status")
-        for part in ("phase: setup", "milestone: none", "specs", "in_progress 1", f"{tid} "):
+        for part in ("phase: build", "milestone: none", "specs", "in_progress 1", f"{tid} "):
             self.assertIn(part, text)
 
 
 class OverviewTests(BoardCase):
     def test_board_rewritten_after_move(self) -> None:
         tid = add_ticket(self.top, title="Build the thing")
+        set_project(self.top, phase="build")
         self.assertIn(f"    - {tid} Build the thing (todo)", self.overview())
         self.ok("claim", tid, "--builder", "b1")
         self.assertIn(f"{tid} Build the thing (in_progress)", self.overview())
@@ -107,6 +113,8 @@ class OverviewTests(BoardCase):
 
         initiative, tid = self.milestone()
         set_gates(self.top, "code", PASSING)
+        set_project(self.top, phase="build")
+        self.ok("milestone", initiative)  # claim starts only what is in the current one
         self.assertIn(initiative, self.overview())
         for args, stdin in (
             (("claim", tid, "--builder", "b1"), None),
@@ -114,8 +122,8 @@ class OverviewTests(BoardCase):
             (("restamp", tid), None),
             (("move", tid, "in_review"), None),
             (("review", tid, "--verdict", "fail", "--reviewer", "r1", "--commit", "HEAD"), "x"),
-            (("gate", "approve", "specs"), None),
             (("phase", "specs"), None),
+            (("gate", "approve", "specs"), None),
             (("milestone", initiative), None),
             (("board",), None),
         ):
@@ -162,7 +170,13 @@ class GateTests(BoardCase):
     def test_gate_approve_records_the_date(self) -> None:
         initiative, _ = self.milestone()
         today = date.today().isoformat()
-        for name in ("specs", "board", "release", f"milestone-{initiative}"):
+        set_status(self.top, "TSK-0001", "done")
+        self.ok("milestone", initiative)
+        for phase, name in (
+            ("specs", "specs"), ("breakdown", "board"),
+            ("build", f"milestone-{initiative}"), ("release", "release"),
+        ):
+            set_project(self.top, phase=phase)
             self.ok("gate", "approve", name)
         self.assertEqual(self.meta()["gate_specs"], today)
         self.assertEqual(self.meta()["gate_milestone_INI_001"], today)
@@ -178,6 +192,42 @@ class GateTests(BoardCase):
                      "milestone_INI_001"):
             self.refused("gate", "approve", name)
         self.assertEqual(self.meta(), before)
+
+
+    def test_each_gate_has_its_phase(self) -> None:
+        phases = ("setup", "specs", "breakdown", "build", "release", "done")
+        for name, right in (("specs", "specs"), ("board", "breakdown"), ("release", "release")):
+            for phase in phases:
+                set_project(self.top, phase=phase)
+                if phase != right:
+                    self.assertIn(right, self.refused("gate", "approve", name))
+            self.assertNotIn(f"gate_{name}", self.meta())
+            set_project(self.top, phase=right)
+            self.ok("gate", "approve", name)
+            self.assertIn(f"gate_{name}", self.meta())
+
+    def test_milestone_gate_needs_the_current_finished_milestone_in_build(self) -> None:
+        first, tid = self.milestone("Alpha")
+        second, other = self.milestone("Beta")
+        gate = f"milestone-{first}"
+        set_status(self.top, tid, "done")
+        set_status(self.top, other, "done")
+        set_project(self.top, phase="build")
+        self.assertIn("current milestone", self.refused("gate", "approve", gate))  # none set
+        self.ok("milestone", first)
+        self.assertIn(
+            "current milestone", self.refused("gate", "approve", f"milestone-{second}")
+        )
+        set_status(self.top, tid, "verified")
+        self.assertIn(tid, self.refused("gate", "approve", gate))
+        set_status(self.top, tid, "done")
+        for phase in ("setup", "specs", "breakdown", "release", "done"):
+            set_project(self.top, phase=phase)
+            self.assertIn("build", self.refused("gate", "approve", gate))
+        self.assertNotIn("gate_milestone_INI_001", self.meta())
+        set_project(self.top, phase="build")
+        self.ok("gate", "approve", gate)
+        self.assertIn("gate_milestone_INI_001", self.meta())
 
 
 class PhaseTests(BoardCase):
@@ -200,6 +250,7 @@ class PhaseTests(BoardCase):
         self.ok("phase", "build")
         set_status(self.top, tid, "done")
         self.assertIn(initiative, self.refused("phase", "release"))
+        self.ok("milestone", initiative)
         self.ok("gate", "approve", f"milestone-{initiative}")
         self.ok("phase", "release")
         self.assertIn("release", self.refused("phase", "done"))
@@ -269,6 +320,7 @@ class MilestoneTests(BoardCase):
         set_status(self.top, tid, "done")
         self.assertTrue(self.status()["milestone_complete"])
         self.assertIn("gate", self.refused("milestone", second))
+        set_project(self.top, phase="build")
         self.ok("gate", "approve", f"milestone-{first}")
         self.ok("milestone", second)
         self.assertEqual(self.meta()["milestone"], second)

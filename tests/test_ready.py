@@ -4,17 +4,9 @@ import json
 import unittest
 from pathlib import Path
 
-from helpers import add_ticket, cont, frontmatter, make_project, set_status
+from helpers import add_ticket, cont, frontmatter, make_project, set_project, set_status
 
 from contlib import ready
-
-
-def set_project(top: Path, **values: object) -> None:
-    """Change header values of project.md directly."""
-    path = top / "docs/project.md"
-    meta, body = frontmatter.parse(path.read_text(encoding="utf-8"), str(path))
-    meta.update(values)
-    path.write_text(frontmatter.dump(meta, body), encoding="utf-8")
 
 
 def set_ticket(top: Path, tid: str, **values: object) -> None:
@@ -36,6 +28,7 @@ def set_lanes(top: Path, integration: str | None = None, **limits: int) -> None:
 class ReadyCase(unittest.TestCase):
     def setUp(self) -> None:
         self.top = make_project()
+        set_project(self.top, phase="build")
 
     def ticket(self, **options: str) -> str:
         return add_ticket(self.top, **options)
@@ -114,6 +107,80 @@ class ClaimStartTests(ReadyCase):
             for tid in ids:
                 set_status(self.top, tid, status)
             self.ok("claim", ids[0], "--builder", "b2")
+
+
+class PhaseStartTests(ReadyCase):
+    """Work is only started in the build phase."""
+
+    def test_nothing_starts_before_build(self) -> None:
+        tid = self.ticket()
+        for phase in ("setup", "specs", "breakdown", "release", "done"):
+            set_project(self.top, phase=phase)
+            self.assertEqual(self.next(), [], phase)
+            result = cont(self.top, "claim", tid, "--builder", "b1")
+            self.assertEqual(result.returncode, 1, phase)
+            self.assertIn("build phase", result.stderr)
+
+    def test_nothing_starts_after_going_back_to_specs(self) -> None:
+        tid = self.ticket()
+        self.assertEqual(self.next(), [tid])
+        self.ok("phase", "specs")
+        self.assertEqual(self.next(), [])
+        self.assertEqual(cont(self.top, "claim", tid, "--builder", "b1").returncode, 1)
+
+    def test_hand_over_works_in_any_phase(self) -> None:
+        tid = self.ticket()
+        set_status(self.top, tid, "in_progress")
+        set_project(self.top, phase="specs")
+        self.ok("claim", tid, "--builder", "b2")
+
+
+class UnblockTests(ReadyCase):
+    """A ticket comes back from blocked only when there is a slot for it."""
+
+    def refused(self, tid: str) -> str:
+        result = cont(self.top, "unblock", tid)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("slot is free", result.stderr)
+        return result.stderr
+
+    def test_unblock_cannot_pass_max_parallel(self) -> None:
+        a, b, c, d = (self.ticket() for _ in range(4))
+        for tid in (a, b, c):
+            self.ok("claim", tid, "--builder", "b1")
+        self.ok("move", a, "blocked", "--reason", "why")
+        self.ok("claim", d, "--builder", "b1")
+        self.assertIn("max_parallel", self.refused(a))
+        self.assertIn(f"{a} T (blocked)", (self.top / "docs/board/BOARD.md").read_text())
+        set_status(self.top, b, "done")
+        self.ok("unblock", a)
+
+    def test_unblock_cannot_pass_a_lane_limit(self) -> None:
+        set_lanes(self.top, art=1)
+        first, second = self.ticket(lane="art"), self.ticket(lane="art")
+        for status in ("in_progress", "in_review", "changes_requested"):
+            set_ticket(self.top, first, status="blocked", blocked_from=status)
+            set_status(self.top, second, "in_progress")
+            self.assertIn("lane art", self.refused(first), status)
+        set_status(self.top, second, "verified")
+        self.ok("unblock", first)
+
+    def test_unblock_into_integrating_needs_room_in_the_integration_lane(self) -> None:
+        set_lanes(self.top, integration="editor", editor=1)
+        first, second = self.ticket(), self.ticket()
+        set_ticket(self.top, first, status="blocked", blocked_from="integrating")
+        set_status(self.top, second, "integrating")
+        self.assertIn("lane editor", self.refused(first))
+        set_status(self.top, second, "verified")
+        self.ok("unblock", first)
+
+    def test_unblock_into_a_status_that_takes_no_slot(self) -> None:
+        set_project(self.top, max_parallel=1)
+        first, second = self.ticket(), self.ticket()
+        set_status(self.top, second, "in_progress")
+        for status in ("todo", "integrating", "verified"):
+            set_ticket(self.top, first, status="blocked", blocked_from=status)
+            self.ok("unblock", first)
 
 
 class NextTests(ReadyCase):

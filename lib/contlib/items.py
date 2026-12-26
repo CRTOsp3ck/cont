@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Iterator
 
 from contlib import store
@@ -48,6 +48,9 @@ def new_ticket(
         raise Refused(f"unknown lane: {lane}")
     if any("*" in path or "?" in path for path in touches):
         raise Refused("touches takes path prefixes, without wildcards")
+    for path in map(PurePosixPath, touches):
+        if path.is_absolute() or ".." in path.parts:
+            raise Refused(f"touches takes paths inside the project: {path}")
     if kind == "task" and not specs:
         raise Refused("a task needs at least one --spec FILE#slug")
     board = store.load_items(project)

@@ -16,7 +16,8 @@ from contlib.store import Item, Project, Refused
 MAX_ROUNDS = 3
 PHASES = ("setup", "specs", "breakdown", "build", "release", "done")
 _REDO_FROM_BUILD = ("specs", "breakdown")  # for a spec change or a re-plan
-_GATES = ("specs", "board", "release")
+# Each gate and the phase it is approved in.
+_GATE_PHASES = {"specs": "specs", "board": "breakdown", "release": "release"}
 _MILESTONE_GATE = "milestone-"
 
 
@@ -58,6 +59,9 @@ def move(
         if guard is None:
             raise Refused(_not_allowed(item, to))
         commit = guard(project, item, reason)
+        # Only the way in is held back: a ticket that is returning must never be stuck.
+        if (status, to) == ("in_review", "integrating"):
+            _require_slot(project, items, item, to)
         if to == "verified":
             item.meta["verified_commit"] = commit
         elif status == "verified":
@@ -80,6 +84,7 @@ def unblock(
     before = item.meta.get("blocked_from")
     if not before:
         raise Refused(f"{item.id} does not say what it was blocked from")
+    _require_slot(project, items, item, str(before))
     item.meta.update(status=before, blocked_from="", blocked_reason="")
     if rounds:
         item.meta["round_limit"] = _round_limit(item) + rounds
@@ -160,12 +165,33 @@ def record_review(
 
 
 def approve_gate(project: Project, items: dict[str, Item], name: str) -> None:
-    """Record today as the day the owner approved the gate."""
-    names = [*_GATES, *(_MILESTONE_GATE + item_id for item_id in _milestones(items))]
+    """Record today as the day the owner approved the gate, if its time has come."""
+    names = [*_GATE_PHASES, *(_MILESTONE_GATE + item_id for item_id in _milestones(items))]
     if name not in names:
         raise Refused(f"no gate `{name}`; the gates are {', '.join(names)}")
+    phase = _GATE_PHASES.get(name, "build")  # a milestone gate is passed while building
+    if project.meta.get("phase") != phase:
+        raise Refused(
+            f"gate {name} is approved in the {phase} phase; "
+            f"the project is in {project.meta.get('phase')}"
+        )
+    if name not in _GATE_PHASES:
+        _require_finished_milestone(project, items, name[len(_MILESTONE_GATE):])
     project.meta[_gate_key(name)] = date.today().isoformat()
     store.save_project_meta(project)
+
+
+def _require_finished_milestone(
+    project: Project, items: dict[str, Item], initiative_id: str
+) -> None:
+    if project.meta.get("milestone") != initiative_id:
+        raise Refused(f"{initiative_id} is not the current milestone")
+    unfinished = [
+        item.id for item in tickets_under(items, initiative_id)
+        if item.meta.get("status") != "done"
+    ]
+    if unfinished:
+        raise Refused(f"milestone {initiative_id} still has {', '.join(unfinished)} to finish")
 
 
 def approved_gates(project: Project) -> dict[str, str]:
@@ -321,6 +347,12 @@ def _remember_builder(item: Item, builder: str) -> None:
     past = item.meta.get("past_builders", [])
     if previous and previous != builder and previous not in past:
         item.meta["past_builders"] = [*past, previous]
+
+
+def _require_slot(project: Project, items: dict[str, Item], item: Item, status: str) -> None:
+    full = ready.no_slot(project, items, item, status)
+    if full:
+        raise Refused(f"{full}; try again later, when a slot is free")
 
 
 def _branch_tip(project: Project, item: Item) -> str:

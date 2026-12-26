@@ -102,3 +102,11 @@ def set_status(top: Path, ticket_id: str, status: str, review_round: int = 1) ->
     meta, body = frontmatter.parse(path.read_text(encoding="utf-8"), str(path))
     meta.update(status=status, review_round=review_round)
     path.write_text(frontmatter.dump(meta, body), encoding="utf-8")
+
+
+def set_project(top: Path, **values: object) -> None:
+    """Change header values of project.md directly."""
+    path = top / "docs/project.md"
+    meta, body = frontmatter.parse(path.read_text(encoding="utf-8"), str(path))
+    meta.update(values)
+    path.write_text(frontmatter.dump(meta, body), encoding="utf-8")

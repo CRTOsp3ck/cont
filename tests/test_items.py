@@ -226,6 +226,20 @@ class NewTest(Case):
                 self.assertRefused(cont(repo, "new", kind, "--title", "X", *args))
         self.assertEqual(board_files(repo), before)
 
+    def test_new_refuses_touches_that_leave_the_project(self):
+        repo = make_project()
+        add_ticket(repo)
+        before = board_files(repo)
+        for touches in ("/src", "..", "../other", "src/../lib", "src,lib/.."):
+            with self.subTest(touches=touches):
+                self.assertRefused(self.task(
+                    repo, "--parent", "EPC-001", "--lane", "code", "--spec", SPEC,
+                    "--touches", touches,
+                ))
+        self.assertEqual(board_files(repo), before)
+        self.ok(repo, "new", "bug", "--title", "B", "--parent", "EPC-001", "--lane", "code",
+                "--touches", "src/..hidden,./lib")
+
     def test_bug_needs_no_spec(self):
         repo = make_project()
         add_ticket(repo)

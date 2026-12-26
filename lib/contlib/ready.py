@@ -48,6 +48,9 @@ def next_tickets(project: Project, items: dict[str, Item]) -> list[Item]:
 
 def can_start(project: Project, items: dict[str, Item], ticket: Item) -> str | None:
     """Return why a ticket that is not started cannot start now, or None if it can."""
+    phase = project.meta.get("phase")
+    if phase != "build":
+        return f"work starts only in the build phase; the project is in {phase}"
     waiting = [
         dep for dep in ticket.meta.get("deps", [])
         if dep not in items or items[dep].meta.get("status") != "done"
@@ -58,36 +61,54 @@ def can_start(project: Project, items: dict[str, Item], ticket: Item) -> str | N
     initiative = initiative_of(items, ticket)
     if milestone and (initiative is None or initiative.id != milestone):
         return f"it is not part of the current milestone {milestone}"
+    full = no_slot(project, items, ticket, "in_progress")
+    if full:
+        return full
+    touches = ticket.meta.get("touches", [])
+    for holder in items.values():
+        if holder.kind not in TICKET_KINDS:
+            continue
+        status = holder.meta.get("status")
+        if status == "blocked":
+            status = holder.meta.get("blocked_from")
+        if status in UNMERGED and overlaps(touches, holder.meta.get("touches", [])):
+            return f"it touches the same paths as {holder.id}"
+    return None
 
+
+def no_slot(project: Project, items: dict[str, Item], ticket: Item, status: str) -> str | None:
+    """Return why there is no room for the ticket to take `status`, or None if there is.
+
+    The ticket itself is not counted, so it never fills a place against itself.
+    """
     integration = project.pack["integration_lane"]
+    if status == "integrating":
+        lane = integration
+    elif status in BUSY:
+        lane = str(ticket.meta.get("lane", ""))
+    else:
+        return None  # the other statuses take no place
+
     busy = 0
     in_lane: Counter[str] = Counter()
-    holders: list[Item] = []  # tickets whose paths somebody is already changing
     for item in items.values():
-        if item.kind not in TICKET_KINDS:
+        if item.kind not in TICKET_KINDS or item.id == ticket.id:
             continue
-        status = item.meta.get("status")
-        if status in BUSY:
+        other = item.meta.get("status")
+        if other in BUSY:
             busy += 1
             in_lane[str(item.meta.get("lane", ""))] += 1
-        elif status == "integrating" and integration:
+        elif other == "integrating" and integration:
             in_lane[integration] += 1
-        if status == "blocked":
-            status = item.meta.get("blocked_from")
-        if status in UNMERGED:
-            holders.append(item)
 
-    cap = _max_parallel(project)
-    if busy >= cap:
-        return f"{busy} tickets are being worked on and max_parallel is {cap}"
-    lane = str(ticket.meta.get("lane", ""))
+    if status in BUSY:
+        cap = _max_parallel(project)
+        if busy >= cap:
+            return f"{busy} tickets are being worked on and max_parallel is {cap}"
     limit = project.pack["lanes"].get(lane, {}).get("limit", 0)  # 0 is no limit
     if limit and in_lane[lane] >= limit:
-        return f"lane {lane} is full (limit {limit})"
-    touches = ticket.meta.get("touches", [])
-    for holder in holders:
-        if overlaps(touches, holder.meta.get("touches", [])):
-            return f"it touches the same paths as {holder.id}"
+        name = "the integration lane" if status == "integrating" else "lane"
+        return f"{name} {lane} is full (limit {limit})"
     return None
 
 

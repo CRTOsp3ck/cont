@@ -7,7 +7,10 @@ import threading
 import unittest
 from pathlib import Path
 
-from helpers import GIT_ENV, add_ticket, cont, frontmatter, make_project, set_gates, set_status
+from helpers import (
+    GIT_ENV, add_ticket, cont, frontmatter, make_project, set_gates, set_project, set_status,
+)
+from test_ready import set_lanes, set_ticket
 
 STAMP = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
 PASSING = [{"name": "ok", "cmd": "true", "timeout": 5}]
@@ -29,6 +32,7 @@ def ticket(top: Path, tid: str) -> tuple[dict, str]:
 class RulesCase(unittest.TestCase):
     def setUp(self) -> None:
         self.top = make_project()
+        set_project(self.top, phase="build")
         set_gates(self.top, "code", PASSING)
         self.tid = add_ticket(self.top)
 
@@ -147,6 +151,7 @@ class MoveTests(RulesCase):
 
     def test_fourth_round_refused(self):
         top = make_project(); tid = add_ticket(top)
+        set_project(top, phase="build")
         set_gates(top, "code", [{"name": "ok", "cmd": "true", "timeout": 5}])
         cont(top, "claim", tid, "--builder", "b1")
         for n in (1, 2, 3):
@@ -380,6 +385,57 @@ class IntegrationTests(RulesCase):
         self.commit_board()
         self.ok("merge", self.tid)
         self.assertEqual(self.status(), "done")
+
+
+class IntegrationLaneTests(RulesCase):
+    """The integration lane takes only as many tickets as its limit."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        set_lanes(self.top, integration="editor", editor=1)
+        set_gates(self.top, "editor", PASSING)
+
+    def reviewed(self, tid: str) -> None:
+        """Take the ticket to in_review with a passing check and review."""
+        tree = self.submit(tid)
+        self.check(tree, tid=tid)
+        self.review(tid=tid)
+
+    def full(self, tid: str) -> None:
+        message = self.refused("move", tid, "integrating")
+        self.assertIn("integration lane editor is full", message)
+        self.assertIn("try again later", message)
+        self.assertEqual(self.status(tid), "in_review")
+
+    def test_one_ticket_integrates_at_a_time(self) -> None:
+        second = add_ticket(self.top)
+        self.reviewed(self.tid)
+        self.reviewed(second)
+        self.ok("move", self.tid, "integrating")
+        self.full(second)
+        set_status(self.top, self.tid, "verified")
+        self.ok("move", second, "integrating")
+
+    def test_work_in_the_integration_lane_fills_it(self) -> None:
+        editor = add_ticket(self.top, lane="editor")
+        self.reviewed(self.tid)
+        for status in ("in_progress", "in_review", "changes_requested"):
+            set_status(self.top, editor, status)
+            self.full(self.tid)
+        set_ticket(self.top, editor, status="blocked", blocked_from="in_progress")
+        self.ok("move", self.tid, "integrating")
+
+    def test_a_ticket_does_not_fill_the_lane_against_itself(self) -> None:
+        editor = add_ticket(self.top, lane="editor")
+        self.reviewed(editor)
+        self.ok("move", editor, "integrating")
+
+    def test_no_limit_means_no_check(self) -> None:
+        set_lanes(self.top, integration="editor", editor=0)
+        second = add_ticket(self.top)
+        set_status(self.top, second, "integrating")
+        self.reviewed(self.tid)
+        self.ok("move", self.tid, "integrating")
 
 
 class MergeTests(RulesCase):
