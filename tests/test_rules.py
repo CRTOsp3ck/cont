@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import subprocess
 import threading
@@ -63,11 +62,34 @@ class RulesCase(unittest.TestCase):
         self.ok("move", tid, "in_review")
         return tree
 
-    def check(self, tree: Path, stage: str = "lane") -> None:
-        cont(self.top, "check", self.tid, "--stage", stage, "--cwd", str(tree))
+    def check(self, tree: Path, stage: str = "lane", tid: str | None = None) -> None:
+        cont(self.top, "check", tid or self.tid, "--stage", stage, "--cwd", str(tree))
 
-    def review(self, verdict: str = "pass", reviewer: str = "r1") -> None:
-        self.ok("review", self.tid, "--verdict", verdict, "--reviewer", reviewer, stdin="notes")
+    def review(
+        self, verdict: str = "pass", reviewer: str = "r1", tid: str | None = None
+    ) -> None:
+        """Review the tip of the ticket's branch, or HEAD if it has none."""
+        tid = tid or self.tid
+        branch = f"cont/{tid}"
+        commit = branch if git(self.top, "branch", "--list", branch) else "HEAD"
+        self.ok(
+            "review", tid, "--verdict", verdict, "--reviewer", reviewer,
+            "--commit", git(self.top, "rev-parse", commit), stdin="notes",
+        )
+
+    def integrate(self, tid: str | None = None) -> Path:
+        """Take the ticket through a passing review to integrating."""
+        tree = self.submit(tid)
+        self.check(tree, tid=tid)
+        self.review(tid=tid)
+        self.ok("move", tid or self.tid, "integrating")
+        return tree
+
+    def verify(self, tid: str | None = None) -> Path:
+        tree = self.integrate(tid)
+        self.check(tree, "integration", tid=tid)
+        self.ok("move", tid or self.tid, "verified")
+        return tree
 
 
 class ClaimTests(RulesCase):
@@ -117,33 +139,42 @@ class MoveTests(RulesCase):
         top = make_project(); tid = add_ticket(top)
         set_gates(top, "code", [{"name": "ok", "cmd": "true", "timeout": 5}])
         cont(top, "claim", tid, "--builder", "b1")
-        cont(top, "worktree", tid)  # a review records the tip of the ticket's branch
         for n in (1, 2, 3):
             assert cont(top, "move", tid, "in_review").returncode == 0
-            cont(top, "review", tid, "--verdict", "fail", "--reviewer", "r1", stdin="finding")
+            cont(top, "review", tid, "--verdict", "fail", "--reviewer", "r1",
+                 "--commit", "HEAD", stdin="finding")
             cont(top, "move", tid, "changes_requested"); cont(top, "move", tid, "in_progress")
         r = cont(top, "move", tid, "in_review")
         assert r.returncode == 1 and "3 review rounds used" in r.stderr
 
     def test_forward_needs_pass_review_and_ok_checks(self) -> None:
         tree = self.submit()
-        self.refused("move", self.tid, "verified")
+        self.refused("move", self.tid, "integrating")
         self.review()
-        self.refused("move", self.tid, "verified")
+        self.refused("move", self.tid, "integrating")
         self.check(tree)
-        self.ok("move", self.tid, "verified")
-        self.assertEqual(self.status(), "verified")
+        self.ok("move", self.tid, "integrating")
+        self.assertEqual(self.status(), "integrating")
 
     def test_checks_without_review_do_not_move_forward(self) -> None:
         self.check(self.submit())
-        self.assertIn("review", self.refused("move", self.tid, "verified"))
+        self.assertIn("review", self.refused("move", self.tid, "integrating"))
+
+    def test_review_never_leads_straight_to_verified(self) -> None:
+        tree = self.submit()
+        self.check(tree)
+        self.review()
+        self.assertIn(
+            "allowed: changes_requested, integrating, blocked",
+            self.refused("move", self.tid, "verified"),
+        )
 
     def test_review_of_an_older_commit_does_not_count(self) -> None:
         tree = self.submit()
         self.review()
         self.commit(tree, "later.txt")
         self.check(tree)
-        self.assertIn("after the review", self.refused("move", self.tid, "verified"))
+        self.assertIn("after the review", self.refused("move", self.tid, "integrating"))
 
     def test_stale_pass_review_goes_back_for_another_round(self) -> None:
         tree = self.submit()
@@ -151,7 +182,7 @@ class MoveTests(RulesCase):
         self.review()
         self.refused("move", self.tid, "changes_requested")  # the review still holds
         self.commit(tree, "later.txt")
-        message = self.refused("move", self.tid, "verified")
+        message = self.refused("move", self.tid, "integrating")
         self.assertIn("changes_requested", message)
         self.assertIn("after the review", message)
         self.ok("move", self.tid, "changes_requested")
@@ -160,54 +191,22 @@ class MoveTests(RulesCase):
         self.assertEqual(ticket(self.top, self.tid)[0]["review_round"], 2)
         self.check(tree)
         self.review()
-        self.ok("move", self.tid, "verified")
-
-    def test_verified_stores_the_verified_commit(self) -> None:
-        tree = self.submit()
-        self.assertNotIn("verified_commit", ticket(self.top, self.tid)[0])
-        self.check(tree)
-        self.review()
-        self.ok("move", self.tid, "verified")
-        meta = ticket(self.top, self.tid)[0]
-        self.assertEqual(meta["verified_commit"], git(tree, "rev-parse", "HEAD"))
-        self.assertEqual(list(meta)[-1], "verified_commit")
-
-    def test_done_refused_after_a_commit_on_top_of_the_verified_one(self) -> None:
-        tree = self.submit()
-        self.check(tree)
-        self.review()
-        self.ok("move", self.tid, "verified")
-        verified = git(tree, "rev-parse", "HEAD")
-        self.commit(tree, "sneaked.txt")
-        git(self.top, "merge", "--no-ff", "--no-edit", f"cont/{self.tid}")
-        self.assertIn("after verification", self.refused("move", self.tid, "done"))
-        git(tree, "reset", "--hard", verified)
-        self.ok("move", self.tid, "done")
+        self.ok("move", self.tid, "integrating")
 
     def test_check_of_an_older_commit_does_not_count(self) -> None:
         tree = self.submit()
         self.check(tree)
         self.commit(tree, "later.txt")
         self.review()
-        self.assertIn("cont/" + self.tid, self.refused("move", self.tid, "verified"))
+        self.assertIn("cont/" + self.tid, self.refused("move", self.tid, "integrating"))
         self.check(tree)
-        self.ok("move", self.tid, "verified")
+        self.ok("move", self.tid, "integrating")
 
     def test_forward_without_branch_says_to_make_a_worktree(self) -> None:
         self.ok("claim", self.tid, "--builder", "b1")
         self.ok("move", self.tid, "in_review")
-        self.ok(
-            "review", self.tid, "--verdict", "pass", "--reviewer", "r1",
-            "--commit", "1234567", stdin="x",
-        )
-        self.check(self.top_clone())
-        self.assertIn(f"cont worktree {self.tid}", self.refused("move", self.tid, "verified"))
-
-    def top_clone(self) -> Path:
-        """A clean checkout that is not on the ticket's branch."""
-        path = self.top / ".cont" / "elsewhere"
-        git(self.top, "worktree", "add", "--detach", str(path))
-        return path
+        self.review()
+        self.assertIn(f"cont worktree {self.tid}", self.refused("move", self.tid, "integrating"))
 
     def test_fail_review_allows_only_changes_requested(self) -> None:
         tree = self.submit()
@@ -230,67 +229,6 @@ class MoveTests(RulesCase):
         self.review()
         self.refused("move", self.tid, "changes_requested")
 
-    def integration_pack(self) -> None:
-        path = self.top / "docs/pack.json"
-        manifest = json.loads(path.read_text(encoding="utf-8"))
-        manifest["lanes"]["editor"] = {"limit": 1}
-        manifest["integration_lane"] = "editor"
-        manifest["integration_gates"] = PASSING
-        path.write_text(json.dumps(manifest), encoding="utf-8")
-
-    def test_integration_lane_forces_integrating(self) -> None:
-        self.integration_pack()
-        tree = self.submit()
-        self.check(tree)
-        self.review()
-        self.assertIn("integrating", self.refused("move", self.tid, "verified"))
-        self.ok("move", self.tid, "integrating")
-        self.refused("move", self.tid, "verified")  # no integration record
-
-        self.commit(self.top, "main-moved.txt")
-        self.check(tree, "integration")
-        self.assertIn("main", self.refused("move", self.tid, "verified"))
-
-        git(tree, "merge", "--no-edit", "main")
-        self.assertIn("cont check", self.refused("move", self.tid, "verified"))  # stale record
-        self.check(tree, "integration")
-        self.ok("move", self.tid, "verified")
-
-    def test_integration_lane_ticket_goes_straight_to_verified(self) -> None:
-        self.integration_pack()
-        set_gates(self.top, "editor", PASSING)
-        self.tid = add_ticket(self.top, lane="editor")
-        tree = self.submit()
-        self.check(tree)
-        self.review()
-        self.refused("move", self.tid, "integrating")
-        self.ok("move", self.tid, "verified")
-
-    def test_integrating_goes_back_only_on_a_failed_record(self) -> None:
-        self.integration_pack()
-        tree = self.submit()
-        self.check(tree)
-        self.review()
-        self.ok("move", self.tid, "integrating")
-        self.refused("move", self.tid, "changes_requested")
-        set_gates(self.top, "integration", FAILING)
-        self.check(tree, "integration")
-        self.refused("move", self.tid, "verified")
-        self.ok("move", self.tid, "changes_requested")
-
-    def test_done_needs_merged_branch(self) -> None:
-        set_status(self.top, self.tid, "verified")
-        self.refused("move", self.tid, "done")  # no branch at all
-        set_status(self.top, self.tid, "todo", review_round=0)
-        tree = self.submit()
-        self.check(tree)
-        self.review()
-        self.ok("move", self.tid, "verified")
-        self.assertIn("merge", self.refused("move", self.tid, "done"))
-        git(self.top, "merge", "--no-ff", "--no-edit", f"cont/{self.tid}")
-        self.ok("move", self.tid, "done")
-        self.assertEqual(self.status(), "done")
-
     def test_block_needs_reason_and_unblock_restores(self) -> None:
         self.ok("claim", self.tid, "--builder", "b1")
         for args in (("blocked",), ("blocked", "--reason", "  ")):
@@ -311,22 +249,196 @@ class MoveTests(RulesCase):
         )
         self.refused("unblock", self.tid)
 
+    def test_backward_exits_need_a_reason_and_log_it(self) -> None:
+        for source in ("integrating", "verified"):
+            set_status(self.top, self.tid, source)
+            result = cont(self.top, "move", self.tid, "changes_requested")
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertEqual(self.status(), source)
+            self.ok("move", self.tid, "changes_requested", "--reason", f"conflict in {source}")
+            self.assertEqual(self.status(), "changes_requested")
+            self.assertIn(f"conflict in {source}", ticket(self.top, self.tid)[1])
+
+    def test_leaving_verified_clears_the_verified_commit(self) -> None:
+        self.verify()
+        self.ok("move", self.tid, "integrating")
+        self.assertNotIn("verified_commit", ticket(self.top, self.tid)[0])
+        self.ok("move", self.tid, "verified")
+        self.ok("move", self.tid, "changes_requested", "--reason", "x")
+        self.assertNotIn("verified_commit", ticket(self.top, self.tid)[0])
+
+    def test_move_to_done_is_refused(self) -> None:
+        self.verify()
+        self.assertIn("cont merge", self.refused("move", self.tid, "done"))
+
+    def test_extra_rounds_after_unblock(self) -> None:
+        self.ok("claim", self.tid, "--builder", "b1")
+        set_status(self.top, self.tid, "in_progress", review_round=3)
+        self.assertIn("3 review rounds used", self.refused("move", self.tid, "in_review"))
+        self.ok("move", self.tid, "blocked", "--reason", "rounds")
+        self.assertEqual(cont(self.top, "unblock", self.tid, "--rounds", "0").returncode, 2)
+        self.ok("unblock", self.tid, "--rounds", "1")
+        self.assertEqual(ticket(self.top, self.tid)[0]["round_limit"], 4)
+        self.ok("move", self.tid, "in_review")
+        self.review("fail")
+        self.ok("move", self.tid, "changes_requested")
+        self.ok("move", self.tid, "in_progress")
+        self.assertIn("4 review rounds used", self.refused("move", self.tid, "in_review"))
+
     def test_done_cannot_be_blocked(self) -> None:
         set_status(self.top, self.tid, "done")
         self.refused("move", self.tid, "blocked", "--reason", "x")
 
     def test_unknown_transition_lists_allowed_targets(self) -> None:
         self.ok("claim", self.tid, "--builder", "b1")
-        for target in ("done", "nonsense"):
+        for target in ("verified", "nonsense"):
             self.assertIn("allowed: in_review, blocked", self.refused("move", self.tid, target))
         self.ok("move", self.tid, "in_review")
         self.assertIn(
-            "allowed: changes_requested, verified, blocked",
-            self.refused("move", self.tid, "done"),
+            "allowed: changes_requested, integrating, blocked",
+            self.refused("move", self.tid, "nonsense"),
         )
 
     def test_move_from_todo_to_in_progress_points_at_claim(self) -> None:
         self.assertIn("cont claim", self.refused("move", self.tid, "in_progress"))
+
+
+class IntegrationTests(RulesCase):
+    def merge_main(self, tree: Path) -> None:
+        git(tree, "merge", "--no-edit", "main")
+
+    def integration_refused(self, tree: Path) -> str:
+        self.check(tree, "integration")
+        return self.refused("move", self.tid, "verified")
+
+    def test_needs_a_check_of_the_tip(self) -> None:
+        tree = self.integrate()
+        self.assertIn("cont check", self.refused("move", self.tid, "verified"))
+        set_gates(self.top, "code", FAILING)
+        self.assertIn("cont check", self.integration_refused(tree))
+
+    def test_integration_gates_win_over_lane_gates(self) -> None:
+        set_gates(self.top, "integration", FAILING)
+        tree = self.integrate()
+        self.integration_refused(tree)
+
+    def test_commit_added_while_integrating_is_refused(self) -> None:
+        tree = self.integrate()
+        self.commit(tree, "sneaked.txt")
+        self.assertIn("nobody reviewed", self.integration_refused(tree))
+        self.ok("move", self.tid, "changes_requested", "--reason", "unreviewed commit")
+
+    def test_review_commit_must_still_be_in_the_branch(self) -> None:
+        tree = self.integrate()
+        git(tree, "reset", "--hard", "main")
+        self.assertIn("nobody reviewed", self.integration_refused(tree))
+
+    def test_clean_merge_of_main_is_accepted(self) -> None:
+        tree = self.integrate()
+        self.commit(self.top, "main-moved.txt")
+        self.assertIn("merge main", self.integration_refused(tree))
+        self.merge_main(tree)
+        self.check(tree, "integration")
+        self.ok("move", self.tid, "verified")
+
+    def test_hand_resolved_conflict_is_refused(self) -> None:
+        tree = self.integrate()
+        (self.top / f"{self.tid}.txt").write_text("main's words")
+        git(self.top, "add", f"{self.tid}.txt")
+        git(self.top, "commit", "-m", "clash")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.merge_main(tree)
+        self.commit(tree, f"{self.tid}.txt")
+        self.assertIn("nobody reviewed", self.integration_refused(tree))
+
+    def test_hand_edited_merge_is_refused(self) -> None:
+        tree = self.integrate()
+        self.commit(self.top, "main-moved.txt")
+        git(tree, "merge", "--no-commit", "main")
+        self.commit(tree, "slipped-in.txt")
+        self.assertIn("nobody reviewed", self.integration_refused(tree))
+
+    def commit_board(self) -> None:
+        git(self.top, "add", "docs/board", "docs/project.md")
+        git(self.top, "commit", "-m", "board")
+
+    def test_board_commits_on_main_do_not_block(self) -> None:
+        tree = self.integrate()
+        self.check(tree, "integration")
+        self.commit_board()
+        self.ok("move", self.tid, "verified")
+        self.commit_board()
+        self.ok("merge", self.tid)
+        self.assertEqual(self.status(), "done")
+
+
+class MergeTests(RulesCase):
+    def in_main(self, commit: str) -> bool:
+        return git(self.top, "merge-base", commit, "main") == commit
+
+    def test_merge_sets_done_and_main_holds_the_tip(self) -> None:
+        tree = self.verify()
+        tip = git(tree, "rev-parse", "HEAD")
+        printed = self.ok("merge", self.tid)
+        self.assertEqual(printed, git(self.top, "rev-parse", "main"))
+        self.assertTrue(self.in_main(tip))
+        self.assertEqual(git(self.top, "log", "-1", "--format=%s"), f"Merge cont/{self.tid}: T")
+        self.assertEqual(git(self.top, "rev-parse", "main^2"), tip)
+        self.assertEqual(self.status(), "done")
+        self.refused("merge", self.tid)
+
+    def test_merge_needs_a_verified_ticket(self) -> None:
+        self.integrate()
+        self.refused("merge", self.tid)
+        self.refused("merge", "TSK-9999")
+
+    def reintegrate(self, tree: Path, tid: str | None = None) -> None:
+        self.ok("move", tid or self.tid, "integrating")
+        git(tree, "merge", "--no-edit", "main")
+        self.check(tree, "integration", tid=tid)
+        self.ok("move", tid or self.tid, "verified")
+
+    def test_main_moved_after_verification(self) -> None:
+        tree = self.verify()
+        self.commit(self.top, "main-moved.txt")
+        self.assertIn("main moved", self.refused("merge", self.tid))
+        self.reintegrate(tree)
+        self.ok("merge", self.tid)
+        self.assertEqual(self.status(), "done")
+
+    def test_extra_commit_on_the_branch(self) -> None:
+        tree = self.verify()
+        self.commit(tree, "sneaked.txt")
+        self.assertIn("changed after verification", self.refused("merge", self.tid))
+        self.ok("move", self.tid, "changes_requested", "--reason", "new commit")
+
+    def test_primary_checkout_must_be_on_main(self) -> None:
+        self.verify()
+        git(self.top, "switch", "-c", "other")
+        self.assertIn("main", self.refused("merge", self.tid))
+        self.assertEqual(self.status(), "verified")
+
+    def test_failed_merge_is_aborted(self) -> None:
+        self.verify()
+        hook = self.top / ".git/hooks/pre-merge-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\necho hook says no >&2\nexit 1\n")
+        hook.chmod(0o755)
+        before = git(self.top, "rev-parse", "main")
+        self.assertIn("hook says no", self.refused("merge", self.tid))
+        self.assertFalse((self.top / ".git/MERGE_HEAD").exists())
+        self.assertEqual(git(self.top, "rev-parse", "main"), before)
+        self.assertEqual(self.status(), "verified")
+
+    def test_second_of_two_tickets_is_integrated_again(self) -> None:
+        second = add_ticket(self.top)
+        first_tree = self.verify()
+        second_tree = self.verify(second)
+        self.ok("merge", self.tid)
+        self.assertIn("main moved", self.refused("merge", second))
+        self.reintegrate(second_tree, second)
+        self.ok("merge", second)
+        self.assertTrue(self.in_main(git(first_tree, "rev-parse", "HEAD")))
 
 
 class ReviewTests(RulesCase):
@@ -335,32 +447,45 @@ class ReviewTests(RulesCase):
 
     def test_record_has_header_and_body(self) -> None:
         self.submit()
-        self.ok("review", self.tid, "--verdict", "pass", "--reviewer", "r1", stdin="all fine\n")
-        meta, body = frontmatter.parse(self.round_file().read_text(encoding="utf-8"))
         tip = git(self.top, "rev-parse", f"cont/{self.tid}")
+        self.ok(
+            "review", self.tid, "--verdict", "pass", "--reviewer", "r1",
+            "--commit", tip[:7], stdin="all fine\n",
+        )
+        meta, body = frontmatter.parse(self.round_file().read_text(encoding="utf-8"))
         self.assertEqual(
             meta,
             {"ticket": self.tid, "round": 1, "verdict": "pass", "reviewer": "r1", "commit": tip},
         )
         self.assertEqual(body, "all fine\n")
 
-    def test_review_without_a_branch_needs_a_commit(self) -> None:
-        set_status(self.top, self.tid, "in_review")
-        args = ("review", self.tid, "--verdict", "pass", "--reviewer", "r1")
-        for extra in ((), ("--commit", "")):
-            self.assertIn("cont worktree", self.refused(*args, *extra, stdin="x"))
-        self.assertFalse(self.round_file().exists())
+    def test_short_commit_is_stored_in_full_and_moves_forward(self) -> None:
+        tree = self.submit()
+        self.check(tree)
+        short = git(tree, "rev-parse", "--short", "HEAD")
         self.ok(
             "review", self.tid, "--verdict", "pass", "--reviewer", "r1",
-            "--commit", "1234567", stdin="x",
+            "--commit", short, stdin="x",
         )
         meta = frontmatter.parse(self.round_file().read_text(encoding="utf-8"))[0]
-        self.assertEqual(meta["commit"], "1234567")
+        self.assertEqual(meta["commit"], git(tree, "rev-parse", "HEAD"))
+        self.ok("move", self.tid, "integrating")
+
+    def test_review_needs_a_real_commit(self) -> None:
+        self.submit()
+        args = ("review", self.tid, "--verdict", "pass", "--reviewer", "r1")
+        for bad in ("1234567890", "nonsense", ""):
+            self.assertIn("commit", self.refused(*args, "--commit", bad, stdin="x"))
+        self.assertEqual(cont(self.top, *args, stdin="x").returncode, 2)
+        self.assertFalse(self.round_file().exists())
 
     def test_reviewer_must_differ_from_builder(self) -> None:
         self.submit()
         for name in ("b1", " b1 "):
-            self.refused("review", self.tid, "--verdict", "pass", "--reviewer", name, stdin="x")
+            self.refused(
+                "review", self.tid, "--verdict", "pass", "--reviewer", name,
+                "--commit", "HEAD", stdin="x",
+            )
         self.assertFalse(self.round_file().exists())
 
     def test_past_builders_cannot_review(self) -> None:
@@ -376,7 +501,10 @@ class ReviewTests(RulesCase):
         self.ok("worktree", self.tid)
         self.ok("move", self.tid, "in_review")
         for name in ("b1", "b2", "b3"):
-            self.refused("review", self.tid, "--verdict", "pass", "--reviewer", name, stdin="x")
+            self.refused(
+                "review", self.tid, "--verdict", "pass", "--reviewer", name,
+                "--commit", "HEAD", stdin="x",
+            )
         self.review()
 
     def test_builder_name_cannot_hold_a_comma(self) -> None:
@@ -384,7 +512,7 @@ class ReviewTests(RulesCase):
         self.assertEqual(result.returncode, 2, result.stderr)
 
     def test_review_only_in_review_with_a_body(self) -> None:
-        args = ("review", self.tid, "--verdict", "pass", "--reviewer", "r1")
+        args = ("review", self.tid, "--verdict", "pass", "--reviewer", "r1", "--commit", "HEAD")
         self.refused(*args, stdin="x")
         self.submit()
         self.refused(*args, stdin=" \n")
@@ -394,7 +522,10 @@ class ReviewTests(RulesCase):
         self.submit()
         self.review("fail")
         before = self.round_file().read_bytes()
-        self.refused("review", self.tid, "--verdict", "pass", "--reviewer", "r2", stdin="x")
+        self.refused(
+            "review", self.tid, "--verdict", "pass", "--reviewer", "r2",
+            "--commit", "HEAD", stdin="x",
+        )
         self.assertEqual(self.round_file().read_bytes(), before)
 
 
@@ -475,6 +606,21 @@ class WorktreeTests(RulesCase):
         self.refused("worktree", self.tid)
         self.refused("worktree", self.tid, "--remove")
         self.assertTrue((self.path() / "keep.txt").exists())
+
+    def test_parallel_worktrees_all_succeed(self) -> None:
+        ids = [self.tid] + [add_ticket(self.top) for _ in range(7)]
+        results = {}
+
+        def make(tid: str) -> None:
+            results[tid] = cont(self.top, "worktree", tid)
+
+        makers = [threading.Thread(target=make, args=(tid,)) for tid in ids]
+        for maker in makers:
+            maker.start()
+        for maker in makers:
+            maker.join()
+        self.assertEqual({r.stderr for r in results.values()}, {""})
+        self.assertEqual({r.returncode for r in results.values()}, {0})
 
     def test_worktree_takes_only_ticket_ids(self) -> None:
         for bad in ("../x", "EPC-001", "TSK-1/.."):

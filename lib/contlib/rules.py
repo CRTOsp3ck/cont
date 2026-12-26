@@ -23,7 +23,7 @@ def claim(project: Project, items: dict[str, Item], ticket_id: str, builder: str
         raise store.BadUsage("--builder cannot be empty")
     if "," in builder:  # it could not be listed in `past_builders` later
         raise store.BadUsage("--builder cannot contain a comma")
-    item = _ticket(items, ticket_id)
+    item = ticket(items, ticket_id)
     status = item.meta.get("status")
     if status not in ("todo", "in_progress", "changes_requested"):
         raise Refused(f"{item.id} is {status}; it cannot be claimed")
@@ -43,51 +43,91 @@ def move(
     project: Project, items: dict[str, Item], ticket_id: str, to: str, reason: str | None
 ) -> None:
     """Change the ticket's status, if the rules for that change are met."""
-    item = _ticket(items, ticket_id)
+    item = ticket(items, ticket_id)
     status = item.meta.get("status")
     if to == "blocked" and status not in ("done", "blocked"):
         _block(item, status, reason)
     else:
         guard = _TRANSITIONS.get((status, to))
+        if to == "done":
+            raise Refused(f"only `cont merge {item.id}` can finish a ticket")
         if guard is None:
-            raise Refused(_not_allowed(project, item, to))
-        commit = guard(project, item, to)
+            raise Refused(_not_allowed(item, to))
+        commit = guard(project, item, reason)
         if to == "verified":
             item.meta["verified_commit"] = commit
+        elif status == "verified":
+            item.meta.pop("verified_commit", None)
+        if guard is _given_reason:
+            _log(item, f"{to} from {status}: {reason}")
         if to == "in_review":
             item.meta["review_round"] = _round(item) + 1
     item.meta["status"] = to
     store.save_item(project, item)
 
 
-def unblock(project: Project, items: dict[str, Item], ticket_id: str) -> None:
-    """Return a blocked ticket to the status it was blocked in."""
-    item = _ticket(items, ticket_id)
+def unblock(
+    project: Project, items: dict[str, Item], ticket_id: str, rounds: int | None = None
+) -> None:
+    """Return a blocked ticket to the status it was blocked in, granting `rounds` more reviews."""
+    item = ticket(items, ticket_id)
     if item.meta.get("status") != "blocked":
         raise Refused(f"{item.id} is not blocked")
     before = item.meta.get("blocked_from")
     if not before:
         raise Refused(f"{item.id} does not say what it was blocked from")
     item.meta.update(status=before, blocked_from="", blocked_reason="")
+    if rounds:
+        item.meta["round_limit"] = _round_limit(item) + rounds
     store.save_item(project, item)
 
 
 def note(project: Project, items: dict[str, Item], ticket_id: str, text: str) -> None:
     """Add one dated line under the ticket's `## Log`."""
-    line = " ".join(part.strip() for part in text.splitlines() if part.strip())
-    if not line:
+    if not text.strip():
         raise store.BadUsage("the note cannot be empty")
-    item = _ticket(items, ticket_id)
-    item.body = f"{ending_in_log(item.body)}- {_now()} {line}\n"
+    item = ticket(items, ticket_id)
+    _log(item, text)
     store.save_item(project, item)
 
 
+def merge(project: Project, items: dict[str, Item], ticket_id: str) -> str:
+    """Merge a verified ticket into the main branch, mark it done and return the merge commit.
+
+    The merge is local; nothing is pushed.
+    """
+    item = ticket(items, ticket_id)
+    if item.meta.get("status") != "verified":
+        raise Refused(f"{item.id} is {item.meta.get('status')}; only a verified ticket is merged")
+    branch = gitops.ticket_branch(item.id)
+    tip = _branch_tip(project, item)
+    if tip != item.meta.get("verified_commit"):
+        raise Refused(
+            f"the branch changed after verification; move {item.id} to changes_requested"
+        )
+    moved = Refused(
+        f"{project.main} moved after verification; move {item.id} to integrating, "
+        f"merge {project.main} into the branch and check again"
+    )
+    if not gitops.code_contains(project, tip):
+        raise moved
+    if gitops.current_branch(project.top) != project.main:
+        raise Refused(f"{project.top} is not on {project.main}; switch to it first")
+    if gitops.merged_tree(project.top, f"refs/heads/{project.main}", tip) is None:
+        raise moved
+    message = f"Merge {branch}: {item.meta.get('title', '')}"
+    commit = gitops.merge_branch(project.top, branch, message)
+    item.meta["status"] = "done"
+    store.save_item(project, item)
+    return commit
+
+
 def record_review(
-    project: Project, item: Item, verdict: str, reviewer: str, commit: str | None, body: str
+    project: Project, item: Item, verdict: str, reviewer: str, commit: str, body: str
 ) -> Path:
     """Write the review of the ticket's current round. A round is reviewed only once.
 
-    Without a `commit`, the review is of the tip of the ticket's branch.
+    `commit` is the full id of the commit that was read.
     """
     reviewer = reviewer.strip()
     if not reviewer:
@@ -102,7 +142,6 @@ def record_review(
     path = _review_path(project, item, _round(item))
     if path.exists():
         raise Refused(f"round {_round(item)} of {item.id} already has a review")
-    commit = commit or _branch_tip(project, item)
     header = {
         "ticket": item.id,
         "round": _round(item),
@@ -116,7 +155,8 @@ def record_review(
     return path
 
 
-def _ticket(items: dict[str, Item], ticket_id: str) -> Item:
+def ticket(items: dict[str, Item], ticket_id: str) -> Item:
+    """Return the ticket with this id, or refuse."""
     item = items.get(ticket_id)
     if item is None or item.kind not in TICKET_KINDS:
         raise Refused(f"no ticket with id {ticket_id}")
@@ -127,11 +167,23 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _log(item: Item, text: str) -> None:
+    line = " ".join(part.strip() for part in text.splitlines() if part.strip())
+    item.body = f"{ending_in_log(item.body)}- {_now()} {line}\n"
+
+
 def _round(item: Item) -> int:
     round_no = item.meta.get("review_round", 0)
     if not isinstance(round_no, int):
         raise store.BadUsage(f"{item.path}: `review_round` must be a whole number")
     return round_no
+
+
+def _round_limit(item: Item) -> int:
+    limit = item.meta.get("round_limit", MAX_ROUNDS)
+    if not isinstance(limit, int):
+        raise store.BadUsage(f"{item.path}: `round_limit` must be a whole number")
+    return limit
 
 
 def _remember_builder(item: Item, builder: str) -> None:
@@ -157,18 +209,9 @@ def _block(item: Item, status: str, reason: str | None) -> None:
     item.meta.update(blocked_from=status, blocked_reason=reason)
 
 
-def _forward_target(project: Project, item: Item) -> str:
-    """Where a ticket that passes review goes next."""
-    lane = project.pack["integration_lane"]
-    return "integrating" if lane is not None and item.meta.get("lane") != lane else "verified"
-
-
-def _not_allowed(project: Project, item: Item, to: str) -> str:
+def _not_allowed(item: Item, to: str) -> str:
     status = item.meta.get("status")
     targets = [target for source, target in _TRANSITIONS if source == status]
-    if status == "in_review":  # of the two ways forward, only one fits this ticket
-        other = {"integrating", "verified"} - {_forward_target(project, item)}
-        targets = [target for target in targets if target not in other]
     if status not in ("done", "blocked"):
         targets.append("blocked")
     message = (
@@ -182,35 +225,39 @@ def _not_allowed(project: Project, item: Item, to: str) -> str:
     return message
 
 
-# Guards. Each takes the ticket and the target status, and raises Refused if it may not move there.
+# Guards. Each takes the ticket and the reason given, and raises if it may not move.
 # A guard of a move to `verified` returns the commit that was verified.
 
 
-def _always(project: Project, item: Item, to: str) -> None:
+def _always(project: Project, item: Item, reason: str | None) -> None:
     pass
 
 
-def _rounds_left(project: Project, item: Item, to: str) -> None:
-    if _round(item) >= MAX_ROUNDS:
-        raise Refused(f"{MAX_ROUNDS} review rounds used; block the ticket")
+def _given_reason(project: Project, item: Item, reason: str | None) -> None:
+    """A way back that is always open, so long as the log says why it was taken."""
+    if not (reason or "").strip():
+        raise store.BadUsage("this move needs --reason")
 
 
-def _passed_review(project: Project, item: Item, to: str) -> str:
-    target = _forward_target(project, item)
-    if to != target:
-        raise Refused(_not_allowed(project, item, to))
+def _rounds_left(project: Project, item: Item, reason: str | None) -> None:
+    if _round(item) >= _round_limit(item):
+        raise Refused(f"{_round_limit(item)} review rounds used; block the ticket")
+
+
+def _passed_review(project: Project, item: Item, reason: str | None) -> None:
     review = _review(project, item)
     if review.get("verdict") != "pass":
         raise Refused(f"{item.id} needs a passing review of round {_round(item)}")
-    if review.get("commit") != _branch_tip(project, item):
+    tip = _branch_tip(project, item)
+    if review.get("commit") != tip:
         raise Refused(
             f"the code of {item.id} changed after the review of round {_round(item)}; "
             f"move it to changes_requested and submit it again"
         )
-    return _tested_commit(project, item, "lane")
+    _require_check(project, item, "lane", tip)
 
 
-def _failed_in_review(project: Project, item: Item, to: str) -> None:
+def _failed_in_review(project: Project, item: Item, reason: str | None) -> None:
     review = _review(project, item)
     if review.get("verdict") == "fail" or _check_failed(project, item, "lane"):
         return
@@ -219,41 +266,34 @@ def _failed_in_review(project: Project, item: Item, to: str) -> None:
     raise Refused(f"{item.id} needs a failing review or a failed check of round {_round(item)}")
 
 
-def _passed_integration(project: Project, item: Item, to: str) -> str:
-    commit = _tested_commit(project, item, "integration")
-    if not gitops.is_ancestor(project.top, f"refs/heads/{project.main}", commit):
+def _passed_integration(project: Project, item: Item, reason: str | None) -> str:
+    tip = _branch_tip(project, item)
+    _require_check(project, item, "integration", tip)
+    if not gitops.code_contains(project, tip):
         raise Refused(
-            f"{commit[:8]} does not contain {project.main}; merge {project.main} into "
-            f"{gitops.ticket_branch(item.id)} and run `cont check` again"
+            f"{tip[:8]} does not have all of {project.main}; merge {project.main} into the "
+            f"branch and run the integration check again"
         )
-    return commit
+    review = _review(project, item)
+    if review.get("verdict") != "pass" or not gitops.has_only_reviewed_changes(
+        project, tip, str(review.get("commit", ""))
+    ):
+        raise Refused(
+            "the branch holds changes nobody reviewed; "
+            "move the ticket to changes_requested and re-submit"
+        )
+    return tip
 
 
-def _failed_integration(project: Project, item: Item, to: str) -> None:
-    if not _check_failed(project, item, "integration"):
-        raise Refused(f"{item.id} needs a failed integration check of round {_round(item)}")
-
-
-def _merged(project: Project, item: Item, to: str) -> None:
-    branch = gitops.ticket_branch(item.id)
-    if not gitops.branch_exists(project.top, branch):
-        raise Refused(f"there is no branch {branch}; nothing shows the work was merged")
-    verified = str(item.meta.get("verified_commit", ""))
-    if gitops.branch_tip(project.top, branch) != verified:
-        raise Refused(f"{branch} changed after verification; its tip is not the verified commit")
-    if not gitops.is_ancestor(project.top, verified, f"refs/heads/{project.main}"):
-        raise Refused(f"{branch} is not in {project.main}; merge it first")
-
-
-_TRANSITIONS: dict[tuple[str, str], Callable[[Project, Item, str], str | None]] = {
+_TRANSITIONS: dict[tuple[str, str], Callable[[Project, Item, str | None], str | None]] = {
     ("in_progress", "in_review"): _rounds_left,
     ("in_review", "changes_requested"): _failed_in_review,
     ("in_review", "integrating"): _passed_review,
-    ("in_review", "verified"): _passed_review,
     ("integrating", "verified"): _passed_integration,
-    ("integrating", "changes_requested"): _failed_integration,
+    ("integrating", "changes_requested"): _given_reason,
     ("changes_requested", "in_progress"): _always,
-    ("verified", "done"): _merged,
+    ("verified", "integrating"): _always,
+    ("verified", "changes_requested"): _given_reason,
 }
 
 
@@ -284,16 +324,15 @@ def _check_failed(project: Project, item: Item, stage: str) -> bool:
     return record is not None and record.get("ok") is False
 
 
-def _tested_commit(project: Project, item: Item, stage: str) -> str:
-    """Return the branch tip, if this round's gates passed on exactly that commit."""
-    branch = gitops.ticket_branch(item.id)
-    tip = _branch_tip(project, item)
+def _require_check(project: Project, item: Item, stage: str, tip: str) -> None:
+    """Refuse unless this round's gates of the stage passed on exactly the branch tip."""
     record = checks.load_check_record(project, item.id, _round(item), stage)
     if record is None or record.get("ok") is not True:
-        raise Refused(f"{item.id} needs a passing {stage} check of round {_round(item)}")
+        raise Refused(
+            f"{item.id} needs a passing {stage} check of round {_round(item)}; run `cont check`"
+        )
     if record.get("commit") != tip:
         raise Refused(
-            f"the {stage} check of {item.id} is not of the tip of {branch}; "
-            f"run `cont check` again"
+            f"the {stage} check of {item.id} is not of the tip of "
+            f"{gitops.ticket_branch(item.id)}; run `cont check` again"
         )
-    return tip

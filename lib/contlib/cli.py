@@ -130,9 +130,7 @@ def _check(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
     # Locked only to read: gates can run for minutes and must not block the board.
     with store.board_lock(project):
-        item = store.load_items(project).get(args.id)
-    if item is None or item.kind not in items.TICKET_KINDS:
-        raise store.Refused(f"no ticket with id {args.id}")
+        item = rules.ticket(store.load_items(project), args.id)
     cwd = Path(args.cwd).resolve()
     outcome = checks.run_checks(project, item, args.stage, cwd, record=not args.no_record)
     for result in outcome["results"]:
@@ -176,11 +174,21 @@ COMMANDS["move"] = _move
 def _unblock(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
     with store.board_lock(project):
-        rules.unblock(project, store.load_items(project), args.id)
+        rules.unblock(project, store.load_items(project), args.id, args.rounds)
     return 0
 
 
 COMMANDS["unblock"] = _unblock
+
+
+def _merge(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    with store.board_lock(project):
+        print(rules.merge(project, store.load_items(project), args.id))
+    return 0
+
+
+COMMANDS["merge"] = _merge
 
 
 def _note(args: argparse.Namespace) -> int:
@@ -197,10 +205,12 @@ def _review(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
     body = _piped_text()  # before locking, as in `new`
     with store.board_lock(project):
-        item = store.load_items(project).get(args.id)
-        if item is None or item.kind not in items.TICKET_KINDS:
-            raise store.Refused(f"no ticket with id {args.id}")
-        rules.record_review(project, item, args.verdict, args.reviewer, args.commit, body)
+        item = rules.ticket(store.load_items(project), args.id)
+        # From where the reviewer stands, so that HEAD means the checkout they read.
+        commit = gitops.resolve_commit(Path.cwd(), args.commit)
+        if commit is None:
+            raise store.Refused(f"no commit `{args.commit}`")
+        rules.record_review(project, item, args.verdict, args.reviewer, commit, body)
     return 0
 
 
@@ -242,6 +252,12 @@ def _whole_number(text: str) -> int:
     return int(text)
 
 
+def _positive_number(text: str) -> int:
+    if _whole_number(text) == 0:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return int(text)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cont")
     parser.add_argument("--version", action="version", version=f"cont {__version__}")
@@ -261,15 +277,16 @@ def build_parser() -> argparse.ArgumentParser:
     commands["check"].add_argument("--stage", choices=tuple(checks.STAGES), default="lane")
     commands["check"].add_argument("--cwd", default=".", metavar="DIR")
     commands["check"].add_argument("--no-record", action="store_true")
-    for name in ("claim", "move", "unblock", "note", "review", "worktree"):
+    for name in ("claim", "move", "unblock", "merge", "note", "review", "worktree"):
         commands[name].add_argument("id", metavar="ID")
     commands["claim"].add_argument("--builder", required=True, metavar="NAME")
     commands["move"].add_argument("status", metavar="STATUS")
     commands["move"].add_argument("--reason", metavar="TEXT")
+    commands["unblock"].add_argument("--rounds", type=_positive_number, metavar="N")
     commands["note"].add_argument("text", metavar="TEXT")
     commands["review"].add_argument("--verdict", required=True, choices=("pass", "fail"))
     commands["review"].add_argument("--reviewer", required=True, metavar="NAME")
-    commands["review"].add_argument("--commit", metavar="SHA")
+    commands["review"].add_argument("--commit", required=True, metavar="SHA")
     commands["worktree"].add_argument("--remove", action="store_true")
     return parser
 

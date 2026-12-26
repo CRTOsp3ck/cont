@@ -34,10 +34,9 @@ def run_checks(project: Project, item: Item, stage: str, cwd: Path, record: bool
     status = item.meta.get("status")
     if record and status != needed:
         raise Refused(f"{item.id} is {status}; a recorded {stage} check needs {needed}")
-    if stage == "integration":
-        gates = project.pack["integration_gates"]
-    else:
-        gates = project.pack["gates"].get(item.meta.get("lane"), [])
+    gates = project.pack["gates"].get(item.meta.get("lane"), [])
+    if stage == "integration":  # a pack with no gates of its own for it repeats the lane's
+        gates = project.pack["integration_gates"] or gates
     if not gates:  # a check that ran nothing must never read as a pass
         raise Refused("no gates defined")
     round_no = item.meta.get("review_round", 0)

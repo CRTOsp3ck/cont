@@ -180,6 +180,20 @@ class CheckTest(unittest.TestCase):
         record = self.record(2, "integration")
         self.assertEqual([r["name"] for r in record["results"]], ["merge"])
 
+    def test_integration_stage_falls_back_to_the_lane_gates(self):
+        self.gates(gate("lane-only", "true"))
+        set_status(self.top, self.ticket, "integrating")
+        result = self.check("--stage", "integration")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            [r["name"] for r in self.record(1, "integration")["results"]], ["lane-only"]
+        )
+
+    def test_integration_stage_with_no_gates_at_all_is_refused(self):
+        set_status(self.top, self.ticket, "integrating")
+        result = self.check("--stage", "integration")
+        self.assertEqual(result.stderr, "refused: no gates defined\n")
+
     def test_no_record_writes_nothing(self):
         set_status(self.top, self.ticket, "in_progress")
         self.gates(gate("one", "echo hello"))

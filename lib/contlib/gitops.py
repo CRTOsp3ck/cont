@@ -1,9 +1,12 @@
 """The git calls behind ticket branches and their worktrees."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import re
 import subprocess
 from pathlib import Path
+from typing import Iterator
 
 from contlib import store
 from contlib.store import Project, Refused
@@ -21,8 +24,12 @@ def _must(top: Path, *args: str) -> str:
     """Return git's output, or refuse with what git said."""
     result = _run(top, *args)
     if result.returncode != 0:
-        raise Refused(f"git {args[0]} {args[1]} failed: {' '.join(result.stderr.split())}")
+        raise Refused(f"git {args[0]} {args[1]} failed: {_said(result)}")
     return result.stdout
+
+
+def _said(result: subprocess.CompletedProcess) -> str:
+    return " ".join(f"{result.stderr} {result.stdout}".split())
 
 
 def branch_tip(top: Path, name: str) -> str | None:
@@ -40,10 +47,84 @@ def is_ancestor(top: Path, a: str, b: str) -> bool:
     return _run(top, "merge-base", "--is-ancestor", a, b).returncode == 0
 
 
+def resolve_commit(cwd: Path, name: str) -> str | None:
+    """Return the full id of the commit `name` stands for in `cwd`, or None."""
+    result = _run(cwd, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{commit}}")
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def code_contains(project: Project, commit: str) -> bool:
+    """Whether `commit` has all of the main branch, apart from what cont itself writes."""
+    main = f"refs/heads/{project.main}"
+    if is_ancestor(project.top, main, commit):
+        return True
+    base = _run(project.top, "merge-base", main, commit)
+    if base.returncode != 0:
+        return False
+    changed = _must(
+        project.top, "diff", "--name-only", "--no-renames", "-z", base.stdout.strip(), main
+    )
+    folders = tuple(
+        folder.relative_to(project.top).as_posix() + "/"
+        for folder in (project.board, project.reviews)
+    )
+    meta = (project.root / "project.md").relative_to(project.top).as_posix()
+    return all(path == meta or path.startswith(folders) for path in changed.split("\0") if path)
+
+
+def has_only_reviewed_changes(project: Project, tip: str, reviewed: str) -> bool:
+    """Whether all that `tip` adds to the reviewed commit is clean merges and the main branch."""
+    if not is_ancestor(project.top, reviewed, tip):
+        return False
+    added = (tip, f"^{reviewed}", f"^refs/heads/{project.main}")
+    if _must(project.top, "rev-list", "--no-merges", *added).strip():
+        return False
+    for line in _must(project.top, "rev-list", "--merges", "--parents", *added).splitlines():
+        commit, *parents = line.split()
+        if len(parents) != 2:
+            return False
+        tree = _must(project.top, "rev-parse", f"{commit}^{{tree}}").strip()
+        if merged_tree(project.top, *parents) != tree:
+            return False
+    return True
+
+
+def merged_tree(top: Path, ours: str, theirs: str) -> str | None:
+    """Return the tree git makes by merging the two, or None if they conflict."""
+    result = _run(top, "merge-tree", "--write-tree", ours, theirs)
+    if result.returncode == 0:
+        return result.stdout.split()[0]
+    if result.returncode == 1:
+        return None
+    raise Refused(f"git merge-tree failed; cont needs git 2.38 or later: {_said(result)}")
+
+
+def current_branch(top: Path) -> str | None:
+    """Return the branch checked out in `top`, or None if HEAD is detached."""
+    result = _run(top, "symbolic-ref", "--quiet", "HEAD")
+    return result.stdout.strip().removeprefix("refs/heads/") if result.returncode == 0 else None
+
+
+def merge_branch(top: Path, name: str, message: str) -> str:
+    """Merge the branch into the checked out one with a merge commit, and return its id.
+
+    A merge that fails is undone and refused.
+    """
+    result = _run(top, "merge", "--no-ff", "-m", message, f"refs/heads/{name}")
+    if result.returncode != 0:
+        _run(top, "merge", "--abort")  # fails harmlessly if the merge never started
+        raise Refused(f"git merge failed: {_said(result)}")
+    return _must(top, "rev-parse", "HEAD").strip()
+
+
 def ensure_worktree(project: Project, ticket_id: str) -> Path:
     """Return the ticket's worktree, making it and its branch if need be."""
     path = _worktree_path(project, ticket_id)
-    branch = ticket_branch(ticket_id)
+    with _worktree_lock(project):
+        return _add_worktree(project, path, ticket_branch(ticket_id))
+
+
+def _add_worktree(project: Project, path: Path, branch: str) -> Path:
     registered = _worktrees(project.top)
     if path in registered:
         if path.is_dir():
@@ -54,7 +135,6 @@ def ensure_worktree(project: Project, ticket_id: str) -> Path:
     elif path.exists():
         raise Refused(f"{path} already exists and is not a worktree; move it away first")
 
-    _ignore_worktrees(project)
     if branch_exists(project.top, branch):
         _must(project.top, "worktree", "add", str(path), branch)
     else:
@@ -68,10 +148,20 @@ def remove_worktree(project: Project, ticket_id: str) -> None:
     Git refuses while the worktree holds changed or untracked files.
     """
     path = _worktree_path(project, ticket_id)
-    if path in _worktrees(project.top):
-        _must(project.top, "worktree", "remove", str(path))
-    elif path.exists():
-        raise Refused(f"{path} is not a worktree; it is left alone")
+    with _worktree_lock(project):
+        if path in _worktrees(project.top):
+            _must(project.top, "worktree", "remove", str(path))
+        elif path.exists():
+            raise Refused(f"{path} is not a worktree; it is left alone")
+
+
+@contextlib.contextmanager
+def _worktree_lock(project: Project) -> Iterator[None]:
+    """One process at a time: git can fail when worktrees are changed side by side."""
+    _ignore_worktrees(project)
+    with open(project.top / store.WORKTREES / "worktree.lock", "a") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        yield
 
 
 def _worktree_path(project: Project, ticket_id: str) -> Path:
