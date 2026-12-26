@@ -3,11 +3,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import select
+import stat
 import sys
 from pathlib import Path
 from typing import Callable
 
-from contlib import __version__, doctor, frontmatter, pack, store
+from contlib import __version__, doctor, frontmatter, items, pack, store
 
 _PACKS = Path(__file__).resolve().parents[2] / "packs"
 
@@ -53,6 +56,99 @@ def _doctor_line(item: dict) -> str:
 COMMANDS["doctor"] = _doctor
 
 
+def _new(args: argparse.Namespace) -> int:
+    if not args.title.strip():
+        raise store.BadUsage("--title cannot be empty")
+    project = store.find_project(Path.cwd())
+    # Read before locking: a slow writer on stdin must not hold up the board.
+    body = _piped_text() if args.kind in items.TICKET_KINDS else ""
+    with store.board_lock(project):
+        print(_new_item(project, args, body))
+    return 0
+
+
+def _piped_text() -> str:
+    """Return what was piped or redirected to stdin, or "" if nothing was."""
+    if sys.stdin.isatty():
+        return ""
+    # Some agent shells hand over a socket that is never written to or closed.
+    if stat.S_ISSOCK(os.fstat(sys.stdin.fileno()).st_mode):
+        if not select.select([sys.stdin], [], [], 1.0)[0]:
+            return ""
+    return sys.stdin.read()
+
+
+def _new_item(project: store.Project, args: argparse.Namespace, body: str) -> str:
+    if args.kind == "initiative":
+        return items.new_initiative(project, args.title, args.milestone, args.order)
+    if args.kind == "epic":
+        return items.new_epic(project, args.title, args.parent)
+    return items.new_ticket(
+        project,
+        args.kind,
+        args.title,
+        body,
+        parent=args.parent,
+        lane=args.lane,
+        deps=_comma_list(args.deps),
+        touches=_comma_list(args.touches),
+        specs=args.spec,
+        template=_PACKS / str(project.meta.get("pack", "")) / "templates" / "ticket.md",
+    )
+
+
+def _comma_list(text: str) -> list[str]:
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
+COMMANDS["new"] = _new
+
+
+def _restamp(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    with store.board_lock(project):
+        items.restamp(project, args.id)
+    return 0
+
+
+COMMANDS["restamp"] = _restamp
+
+
+def _validate(args: argparse.Namespace) -> int:
+    findings = items.validate(store.find_project(Path.cwd()))
+    for finding in findings:
+        print(" ".join(" ".join(finding).splitlines()))  # one line per finding
+    if findings:
+        raise store.Refused(f"problems on the board: {len(findings)}")
+    return 0
+
+
+COMMANDS["validate"] = _validate
+
+
+def _add_new_arguments(parser: argparse.ArgumentParser) -> None:
+    kinds = parser.add_subparsers(dest="kind", metavar="KIND", required=True)
+    for kind in store.KINDS:
+        sub = kinds.add_parser(kind)
+        sub.add_argument("--title", required=True, metavar="T")
+        if kind == "initiative":
+            sub.add_argument("--milestone", action="store_true")
+            sub.add_argument("--order", type=_whole_number, default=0, metavar="N")
+            continue
+        sub.add_argument("--parent", required=True, metavar="ID")
+        if kind in items.TICKET_KINDS:
+            sub.add_argument("--lane", required=True, metavar="L")
+            sub.add_argument("--deps", default="", metavar="A,B")
+            sub.add_argument("--touches", default="", metavar="P1,P2")
+            sub.add_argument("--spec", action="append", default=[], metavar="FILE#slug")
+
+
+def _whole_number(text: str) -> int:
+    if not text.isdecimal():  # the header reads only digits back as a number
+        raise argparse.ArgumentTypeError(f"must be 0 or a positive whole number: {text}")
+    return int(text)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cont")
     parser.add_argument("--version", action="version", version=f"cont {__version__}")
@@ -66,6 +162,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--root", default="docs", metavar="DIR", help="relative to the top of the project"
     )
     commands["doctor"].add_argument("--json", action="store_true")
+    _add_new_arguments(commands["new"])
+    commands["restamp"].add_argument("id", metavar="ID")
     return parser
 
 

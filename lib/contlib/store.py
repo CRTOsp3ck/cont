@@ -5,6 +5,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -23,6 +24,16 @@ _ROOT_TARGETS = (
     "project.md", "brief.md", "pack.json", "standards",
     "specs", "board", "reviews", "assets",
 )
+# Kind of board item to (folder under board/, id prefix, digits in the number).
+KINDS = {
+    "initiative": ("initiatives", "INI", 3),
+    "epic": ("epics", "EPC", 3),
+    "task": ("tickets", "TSK", 4),
+    "bug": ("tickets", "BUG", 4),
+    "spike": ("tickets", "SPK", 4),
+}
+_LIST_KEYS = ("deps", "touches", "spec_refs")
+
 _EMPTY_FOLDERS = (
     "specs/decisions", "specs/changes",
     "board/initiatives", "board/epics", "board/tickets", "reviews",
@@ -51,6 +62,17 @@ class Project:
     main: str
     meta: dict  # header of project.md
     pack: dict
+
+
+@dataclass
+class Item:
+    """One initiative, epic or ticket."""
+
+    id: str
+    kind: str  # the header's `type`
+    meta: dict
+    body: str
+    path: Path
 
 
 def _git(cwd: Path, *args: str) -> str | None:
@@ -147,6 +169,68 @@ def save_project_meta(project: Project) -> None:
     path = project.root / "project.md"
     _, body = frontmatter.parse(path.read_text(encoding="utf-8"), str(path))
     write_atomic(path, frontmatter.dump(project.meta, body))
+
+
+def scan_items(project: Project) -> tuple[list[Item], list[frontmatter.HeaderError]]:
+    """Read every board file. Those that cannot be read come back as errors."""
+    loaded: list[Item] = []
+    errors: list[frontmatter.HeaderError] = []
+    for folder in dict.fromkeys(folder for folder, _, _ in KINDS.values()):
+        for path in sorted((project.board / folder).glob("*.md")):
+            try:
+                loaded.append(_load_item(path))
+            except frontmatter.HeaderError as error:
+                errors.append(error)
+    return loaded, errors
+
+
+def _load_item(path: Path) -> Item:
+    try:
+        meta, body = frontmatter.parse(path.read_text(encoding="utf-8"), str(path))
+    except UnicodeError:
+        raise frontmatter.HeaderError(str(path), 1, "file is not UTF-8") from None
+
+    def bad(key: str, msg: str) -> frontmatter.HeaderError:
+        line = list(meta).index(key) + 2 if key in meta else 1
+        return frontmatter.HeaderError(str(path), line, msg)
+
+    kind = str(meta.get("type", ""))
+    if kind not in KINDS or KINDS[kind][0] != path.parent.name:
+        raise bad("type", f"`type` is missing or does not belong in {path.parent.name}/")
+    item_id = str(meta.get("id", ""))
+    if not re.fullmatch(rf"{KINDS[kind][1]}-[0-9]+", item_id):
+        raise bad("id", f"`id` is missing or is not a {kind} id")
+    for key in _LIST_KEYS:
+        if key in meta and not isinstance(meta[key], list):
+            raise bad(key, f"`{key}` must be a list in [ ]")
+    return Item(item_id, kind, meta, body, path)
+
+
+def load_items(project: Project) -> dict[str, Item]:
+    """Every board item by id. Raises HeaderError if any file cannot be trusted."""
+    loaded, errors = scan_items(project)
+    if errors:
+        raise errors[0]
+    by_id: dict[str, Item] = {}
+    for item in loaded:
+        first = by_id.setdefault(item.id, item)
+        if first is not item:
+            msg = f"id {item.id} is already used by {first.path.name}"
+            raise frontmatter.HeaderError(str(item.path), 1, msg)
+    return by_id
+
+
+def save_item(project: Project, item: Item) -> None:
+    write_atomic(item.path, frontmatter.dump(item.meta, item.body))
+
+
+def next_id(project: Project, kind: str) -> str:
+    folder, prefix, digits = KINDS[kind]
+    # File names count too, so that a new item never lands on an existing file.
+    names = [*load_items(project), *(p.stem for p in (project.board / folder).glob("*.md"))]
+    matches = (re.match(rf"{prefix}-([0-9]+)", name) for name in names)
+    highest = max((int(match.group(1)) for match in matches if match), default=0)
+    return f"{prefix}-{highest + 1:0{digits}d}"
 
 
 def init_project(start: Path, pack_dir: Path, root_arg: str) -> Project:

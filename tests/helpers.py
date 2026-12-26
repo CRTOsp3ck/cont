@@ -49,3 +49,31 @@ def make_project(pack: str = "generic") -> Path:
     if result.returncode != 0:
         raise AssertionError(f"cont init failed: {result.stderr}")
     return repo
+
+
+def add_ticket(
+    top: Path,
+    title: str = "T",
+    lane: str = "code",
+    deps: str = "",
+    touches: str = "",
+    kind: str = "task",
+) -> str:
+    """Add a ticket and return its id. The first call adds a spec, initiative and epic."""
+
+    def new(*args: str) -> str:
+        result = cont(top, "new", *args)
+        if result.returncode != 0:
+            raise AssertionError(f"cont new failed: {result.stderr}")
+        return result.stdout.strip()
+
+    spec = top / "docs/specs/PRODUCT.md"
+    if not spec.exists():
+        spec.write_text("# Product\n\n## Feature one\n\nIt works.\n")
+    if not any((top / "docs/board/epics").glob("*.md")):
+        initiative = new("initiative", "--title", "Initiative")
+        new("epic", "--title", "Epic", "--parent", initiative)
+    return new(
+        kind, "--title", title, "--parent", "EPC-001", "--lane", lane,
+        "--deps", deps, "--touches", touches, "--spec", "PRODUCT.md#feature-one",
+    )
