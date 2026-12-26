@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from contlib import checks, frontmatter, gitops, ready, store
-from contlib.items import TICKET_KINDS, ending_in_log, validate
+from contlib.items import FINISHED, TICKET_KINDS, ending_in_log, validate
 from contlib.store import Item, Project, Refused
 
 MAX_ROUNDS = 3
@@ -32,6 +32,7 @@ def claim(project: Project, items: dict[str, Item], ticket_id: str, builder: str
     if "," in builder:  # it could not be listed in `past_builders` later
         raise store.BadUsage("--builder cannot contain a comma")
     item = ticket(items, ticket_id)
+    require_not_dropped(item)
     status = item.meta.get("status")
     if status not in ("todo", "in_progress", "changes_requested"):
         raise Refused(f"{item.id} is {status}; it cannot be claimed")
@@ -49,6 +50,7 @@ def move(
 ) -> None:
     """Change the ticket's status, if the rules for that change are met."""
     item = ticket(items, ticket_id)
+    require_not_dropped(item)
     status = item.meta.get("status")
     if to == "blocked" and status not in ("done", "blocked"):
         _block(item, status, reason)
@@ -67,7 +69,7 @@ def move(
         elif status == "verified":
             item.meta.pop("verified_commit", None)
         if guard is _given_reason:
-            _log(item, f"{to} from {status}: {reason}")
+            add_log(item, f"{to} from {status}: {reason}")
         if to == "in_review":
             item.meta["review_round"] = _round(item) + 1
     item.meta["status"] = to
@@ -96,7 +98,7 @@ def note(project: Project, items: dict[str, Item], ticket_id: str, text: str) ->
     if not text.strip():
         raise store.BadUsage("the note cannot be empty")
     item = ticket(items, ticket_id)
-    _log(item, text)
+    add_log(item, text)
     store.save_item(project, item)
 
 
@@ -106,6 +108,7 @@ def merge(project: Project, items: dict[str, Item], ticket_id: str) -> str:
     The merge is local; nothing is pushed.
     """
     item = ticket(items, ticket_id)
+    require_not_dropped(item)
     if item.meta.get("status") != "verified":
         raise Refused(f"{item.id} is {item.meta.get('status')}; only a verified ticket is merged")
     branch = gitops.ticket_branch(item.id)
@@ -141,6 +144,7 @@ def record_review(
     reviewer = reviewer.strip()
     if not reviewer:
         raise store.BadUsage("--reviewer cannot be empty")
+    require_not_dropped(item)
     if item.meta.get("status") != "in_review":
         raise Refused(f"{item.id} is {item.meta.get('status')}; a review needs in_review")
     builders = [str(item.meta.get("builder", "")), *item.meta.get("past_builders", [])]
@@ -188,7 +192,7 @@ def _require_finished_milestone(
         raise Refused(f"{initiative_id} is not the current milestone")
     unfinished = [
         item.id for item in tickets_under(items, initiative_id)
-        if item.meta.get("status") != "done"
+        if item.meta.get("status") not in FINISHED
     ]
     if unfinished:
         raise Refused(f"milestone {initiative_id} still has {', '.join(unfinished)} to finish")
@@ -243,7 +247,8 @@ def set_milestone(project: Project, items: dict[str, Item], initiative_id: str) 
     current = str(project.meta.get("milestone", ""))
     if current != initiative_id and current in milestones:
         unfinished = [
-            item.id for item in tickets_under(items, current) if item.meta.get("status") != "done"
+            item.id for item in tickets_under(items, current)
+            if item.meta.get("status") not in FINISHED
         ]
         if unfinished:
             raise Refused(f"milestone {current} still has {', '.join(unfinished)} to finish")
@@ -286,7 +291,7 @@ def _require_gates(project: Project, names: list[str]) -> None:
 def _require_all_done(items: dict[str, Item]) -> None:
     unfinished = sorted(
         item.id for item in items.values()
-        if item.kind in TICKET_KINDS and item.meta.get("status") != "done"
+        if item.kind in TICKET_KINDS and item.meta.get("status") not in FINISHED
     )
     if unfinished:
         shown = ", ".join(unfinished[:5]) + (", ..." if len(unfinished) > 5 else "")
@@ -301,7 +306,10 @@ def _require_buildable(project: Project, items: dict[str, Item]) -> None:
         shown = "; ".join(" ".join(finding) for finding in findings[:5])
         more = "; ..." if len(findings) > 5 else ""
         raise Refused(f"`cont validate` reports {len(findings)} problems: {shown}{more}")
-    used = {str(item.meta.get("lane", "")) for item in items.values() if item.kind in TICKET_KINDS}
+    used = {
+        str(item.meta.get("lane", "")) for item in items.values()
+        if item.kind in TICKET_KINDS and item.meta.get("status") != "dropped"
+    }
     ungated = sorted(lane for lane in used if not project.pack["gates"].get(lane))
     if ungated:
         raise Refused(
@@ -318,11 +326,16 @@ def ticket(items: dict[str, Item], ticket_id: str) -> Item:
     return item
 
 
+def require_not_dropped(item: Item) -> None:
+    if item.meta.get("status") == "dropped":
+        raise Refused(f"{item.id} is dropped; nothing more can be done with it")
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _log(item: Item, text: str) -> None:
+def add_log(item: Item, text: str) -> None:
     line = " ".join(part.strip() for part in text.splitlines() if part.strip())
     item.body = f"{ending_in_log(item.body)}- {_now()} {line}\n"
 
@@ -379,7 +392,9 @@ def _not_allowed(item: Item, to: str) -> str:
         f"cannot move {item.id} from {status} to {to}; "
         f"allowed: {', '.join(targets) or 'none'}"
     )
-    if status == "todo":
+    if to == "dropped":
+        message += " (use `cont drop`)"
+    elif status == "todo":
         message += " (use `cont claim` to start it)"
     elif status == "blocked":
         message += " (use `cont unblock`)"

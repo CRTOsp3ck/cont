@@ -69,7 +69,7 @@ class StatusTests(BoardCase):
         self.assertEqual(
             report["counts"],
             {"todo": 0, "in_progress": 1, "in_review": 0, "changes_requested": 0,
-             "integrating": 0, "verified": 0, "done": 0, "blocked": 1},
+             "integrating": 0, "verified": 0, "done": 0, "blocked": 1, "dropped": 0},
         )
         [active] = report["active"]
         self.assertEqual(

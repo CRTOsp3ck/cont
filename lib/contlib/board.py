@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter
 
 from contlib import ready, rules, store
-from contlib.items import STATUSES, TICKET_KINDS
+from contlib.items import FINISHED, STATUSES, TICKET_KINDS
 from contlib.store import Item, Project
 
 
@@ -13,9 +13,11 @@ def derived_status(item: Item, items: dict[str, Item]) -> str:
     if item.kind in TICKET_KINDS:
         return str(item.meta.get("status", ""))
     states = {derived_status(child, items) for child in _children(item, items)}
-    if states <= {"todo"}:  # no children counts as not started
+    if states == {"dropped"}:
+        return "dropped"
+    if states <= {"todo", "dropped"}:  # no children counts as not started
         return "todo"
-    return "done" if states == {"done"} else "in_progress"
+    return "done" if states <= set(FINISHED) else "in_progress"
 
 
 def _children(parent: Item, items: dict[str, Item]) -> list[Item]:
@@ -89,7 +91,7 @@ def summary(project: Project, items: dict[str, Item]) -> dict:
         "phase": project.meta.get("phase", ""),
         "milestone": milestone,
         "milestone_complete": bool(in_milestone)
-        and all(item.meta.get("status") == "done" for item in in_milestone),
+        and all(item.meta.get("status") in FINISHED for item in in_milestone),
         "gates": rules.approved_gates(project),
         "counts": _counts(items),
         "active": [

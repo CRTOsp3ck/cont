@@ -12,8 +12,10 @@ from contlib.store import Item, Project, Refused
 TICKET_KINDS = ("task", "bug", "spike")
 STATUSES = (
     "todo", "in_progress", "in_review", "changes_requested",
-    "integrating", "verified", "done", "blocked",
+    "integrating", "verified", "done", "blocked", "dropped",
 )
+# A ticket with one of these is finished with: nothing more will be done to it.
+FINISHED = ("done", "dropped")
 
 _FALLBACK_BODY = "## Description\n\n## Acceptance\n\n## Log\n"
 _HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*")
@@ -43,21 +45,8 @@ def new_ticket(
     template: Path,
 ) -> str:
     """Add a ticket. An empty body is taken from `template`, if that file exists."""
-    _require_parent(project, parent, "epic")
-    if lane not in project.pack["lanes"]:
-        raise Refused(f"unknown lane: {lane}")
-    if any("*" in path or "?" in path for path in touches):
-        raise Refused("touches takes path prefixes, without wildcards")
-    for path in map(PurePosixPath, touches):
-        if path.is_absolute() or ".." in path.parts:
-            raise Refused(f"touches takes paths inside the project: {path}")
-    if kind == "task" and not specs:
-        raise Refused("a task needs at least one --spec FILE#slug")
-    board = store.load_items(project)
-    for dep in deps:
-        if dep not in board or board[dep].kind not in TICKET_KINDS:
-            raise Refused(f"no ticket with id {dep}")
-    refs = [_stamp(project, spec) for spec in specs]
+    check_ticket(project, kind, parent, lane, deps, touches, specs)
+    refs = [stamp(project, spec) for spec in specs]
 
     if not body.strip():
         body = template.read_text(encoding="utf-8") if template.is_file() else _FALLBACK_BODY
@@ -77,6 +66,32 @@ def new_ticket(
     return _create(project, kind, title, ending_in_log(body), meta)
 
 
+def check_ticket(
+    project: Project,
+    kind: str,
+    parent: str,
+    lane: str,
+    deps: list[str],
+    touches: list[str],
+    specs: list[str],
+) -> None:
+    """Refuse fields a ticket cannot have. Only the number of `specs` is looked at."""
+    _require_parent(project, parent, "epic")
+    if lane not in project.pack["lanes"]:
+        raise Refused(f"unknown lane: {lane}")
+    if any("*" in path or "?" in path for path in touches):
+        raise Refused("touches takes path prefixes, without wildcards")
+    for path in map(PurePosixPath, touches):
+        if path.is_absolute() or ".." in path.parts:
+            raise Refused(f"touches takes paths inside the project: {path}")
+    if kind == "task" and not specs:
+        raise Refused("a task needs at least one --spec FILE#slug")
+    board = store.load_items(project)
+    for dep in deps:
+        if dep not in board or board[dep].kind not in TICKET_KINDS:
+            raise Refused(f"no ticket with id {dep}")
+
+
 def _require_parent(project: Project, parent: str, kind: str) -> None:
     item = store.load_items(project).get(parent)
     if item is None or item.kind != kind:
@@ -85,13 +100,26 @@ def _require_parent(project: Project, parent: str, kind: str) -> None:
 
 def _create(project: Project, kind: str, title: str, body: str, fields: dict) -> str:
     item_id = store.next_id(project, kind)
-    slug = re.sub(r"[^a-z0-9]+", "-", title.lower())[:40].strip("-")
-    name = f"{item_id}-{slug}.md" if slug else f"{item_id}.md"
-    path = project.board / store.KINDS[kind][0] / name
+    path = project.board / store.KINDS[kind][0] / file_name(item_id, title)
     meta = {"id": item_id, "type": kind, "title": title, **fields}
     path.parent.mkdir(parents=True, exist_ok=True)
     store.save_item(project, Item(item_id, kind, meta, body, path))
     return item_id
+
+
+def file_name(item_id: str, title: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower())[:40].strip("-")
+    return f"{item_id}-{slug}.md" if slug else f"{item_id}.md"
+
+
+def split_log(body: str) -> tuple[str, list[str]]:
+    """Split a body into what comes before its closing `## Log` and the log's lines."""
+    lines = body.split("\n")
+    headings = list(_headings(lines))
+    if not headings or headings[-1][1:] != (2, "Log"):
+        return body, []
+    start = headings[-1][0]
+    return "\n".join(lines[:start]), [line for line in lines[start + 1:] if line.strip()]
 
 
 def ending_in_log(body: str) -> str:
@@ -147,7 +175,7 @@ def section_hash(spec_text: str, slug: str) -> str | None:
     return None
 
 
-def _current_hash(project: Project, target: str) -> str | None:
+def current_hash(project: Project, target: str) -> str | None:
     """Hash the section `FILE#slug` names, or None if it cannot be found."""
     name, _, slug = target.rpartition("#")
     specs = project.specs.resolve()
@@ -157,14 +185,14 @@ def _current_hash(project: Project, target: str) -> str | None:
     return section_hash(path.read_text(encoding="utf-8-sig"), slug)
 
 
-def _stamp(project: Project, target: str) -> str:
-    digest = _current_hash(project, target)
+def stamp(project: Project, target: str) -> str:
+    digest = current_hash(project, target)
     if digest is None:
         raise Refused(f"no spec section {target}; expected FILE#slug of a heading in specs/")
     return f"{target}@{digest}"
 
 
-def _split_ref(ref: str) -> tuple[str, str]:
+def split_ref(ref: str) -> tuple[str, str]:
     """Split a stored `FILE#slug@hash` into `FILE#slug` and the hash."""
     match = re.fullmatch(r"(.*)@([^@#]*)", ref)
     return (match[1], match[2]) if match else (ref, "")
@@ -176,7 +204,7 @@ def restamp(project: Project, ticket_id: str) -> None:
     if item is None or item.kind not in TICKET_KINDS:
         raise Refused(f"no ticket with id {ticket_id}")
     refs = item.meta.get("spec_refs", [])
-    item.meta["spec_refs"] = [_stamp(project, _split_ref(ref)[0]) for ref in refs]
+    item.meta["spec_refs"] = [stamp(project, split_ref(ref)[0]) for ref in refs]
     store.save_item(project, item)
 
 
@@ -198,7 +226,7 @@ def validate(project: Project) -> list[tuple[str, str, str]]:
             findings += _check_parent(board, item, "initiative", "initiative")
         elif item.kind in TICKET_KINDS:
             findings += _check_ticket(project, board, item)
-    findings += _cycles(board)
+    findings += dependency_cycles(board)
     return findings
 
 
@@ -222,9 +250,13 @@ def _check_ticket(
     status = str(item.meta.get("status", ""))
     if status not in STATUSES:
         found("bad-status", f"unknown status `{status}`")
+    if status == "dropped":  # it can no longer be put right, and nothing will use it
+        return findings
     for dep in item.meta.get("deps", []):
         if dep not in board or board[dep].kind not in TICKET_KINDS:
             found("unknown-dep", f"no ticket with id `{dep}`")
+        elif status not in FINISHED and board[dep].meta.get("status") == "dropped":
+            found("dropped-dep", f"`{dep}` is dropped; edit the deps")
     lane = str(item.meta.get("lane", ""))
     if lane not in project.pack["lanes"]:
         found("unknown-lane", f"the pack has no lane `{lane}`")
@@ -232,8 +264,8 @@ def _check_ticket(
     if item.kind == "task" and not refs:
         found("no-spec-ref", "a task needs at least one spec reference")
     for ref in refs:
-        target, recorded = _split_ref(ref)
-        current = _current_hash(project, target)
+        target, recorded = split_ref(ref)
+        current = current_hash(project, target)
         if current is None:
             found("missing-spec-section", f"no spec section {target}")
         elif current != recorded:
@@ -241,7 +273,7 @@ def _check_ticket(
     return findings
 
 
-def _cycles(board: dict[str, Item]) -> list[tuple[str, str, str]]:
+def dependency_cycles(board: dict[str, Item]) -> list[tuple[str, str, str]]:
     """One finding for each item that depends on itself, however indirectly."""
     findings = []
     for start in board:

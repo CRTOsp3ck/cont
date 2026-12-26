@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from contlib import (
-    __version__, board, checks, doctor, frontmatter, gitops, items, pack, ready, rules, store,
+    __version__, board, checks, doctor, frontmatter, gitops, items, pack, ready, replan, rules,
+    store,
 )
 
 _PACKS = Path(__file__).resolve().parents[2] / "packs"
@@ -115,6 +116,39 @@ def _comma_list(text: str) -> list[str]:
 COMMANDS["new"] = _new
 
 
+def _edit(args: argparse.Namespace) -> int:
+    if args.title is not None and not args.title.strip():
+        raise store.BadUsage("--title cannot be empty")
+    project = store.find_project(Path.cwd())
+    changes = replan.Changes(
+        body=_piped_text(),  # before locking, as in `new`
+        title=args.title,
+        lane=args.lane,
+        deps=None if args.deps is None else _comma_list(",".join(args.deps)),
+        touches=None if args.touches is None else _comma_list(",".join(args.touches)),
+        specs=None if args.spec is None else [spec for spec in args.spec if spec.strip()],
+        parent=args.parent,
+    )
+    if changes == replan.Changes(body=changes.body) and not changes.body.strip():
+        raise store.BadUsage("nothing to change: give an option, or a new body on stdin")
+    with _changing_board(project):
+        replan.edit(project, store.load_items(project), args.id, changes)
+    return 0
+
+
+COMMANDS["edit"] = _edit
+
+
+def _drop(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    with _changing_board(project):
+        replan.drop(project, store.load_items(project), args.id, args.reason)
+    return 0
+
+
+COMMANDS["drop"] = _drop
+
+
 def _restamp(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
     with _changing_board(project):
@@ -142,6 +176,7 @@ def _check(args: argparse.Namespace) -> int:
     # Locked only to read: gates can run for minutes and must not block the board.
     with store.board_lock(project):
         item = rules.ticket(store.load_items(project), args.id)
+    rules.require_not_dropped(item)
     cwd = Path(args.cwd).resolve()
     outcome = checks.run_checks(project, item, args.stage, cwd, record=not args.no_record)
     for result in outcome["results"]:
@@ -230,6 +265,10 @@ COMMANDS["review"] = _review
 
 def _worktree(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
+    with store.board_lock(project):
+        item = store.load_items(project).get(args.id)
+    if item is not None:
+        rules.require_not_dropped(item)
     if args.remove:
         gitops.remove_worktree(project, args.id)
     else:
@@ -354,6 +393,18 @@ def _add_new_arguments(parser: argparse.ArgumentParser) -> None:
             sub.add_argument("--spec", action="append", default=[], metavar="FILE#slug")
 
 
+def _add_replan_arguments(edit: argparse.ArgumentParser, drop: argparse.ArgumentParser) -> None:
+    edit.add_argument("id", metavar="ID")
+    edit.add_argument("--title", metavar="T")
+    edit.add_argument("--lane", metavar="L")
+    edit.add_argument("--deps", action="append", metavar="A,B")
+    edit.add_argument("--touches", action="append", metavar="P1,P2")
+    edit.add_argument("--spec", action="append", metavar="FILE#slug")
+    edit.add_argument("--parent", metavar="EPC-ID")
+    drop.add_argument("id", metavar="ID")
+    drop.add_argument("--reason", required=True, metavar="TEXT")
+
+
 def _whole_number(text: str) -> int:
     if not text.isdecimal():  # the header reads only digits back as a number
         raise argparse.ArgumentTypeError(f"must be 0 or a positive whole number: {text}")
@@ -385,6 +436,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands["phase"].add_argument("name", nargs="?", metavar="NAME")
     commands["milestone"].add_argument("id", metavar="INI-ID")
     _add_new_arguments(commands["new"])
+    _add_replan_arguments(commands["edit"], commands["drop"])
     commands["restamp"].add_argument("id", metavar="ID")
     commands["check"].add_argument("id", metavar="ID")
     commands["check"].add_argument("--stage", choices=tuple(checks.STAGES), default="lane")

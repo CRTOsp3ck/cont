@@ -51,6 +51,12 @@ def can_start(project: Project, items: dict[str, Item], ticket: Item) -> str | N
     phase = project.meta.get("phase")
     if phase != "build":
         return f"work starts only in the build phase; the project is in {phase}"
+    dropped = [
+        dep for dep in ticket.meta.get("deps", [])
+        if dep in items and items[dep].meta.get("status") == "dropped"
+    ]
+    if dropped:
+        return f"it depends on {', '.join(dropped)}, which is dropped; edit its deps"
     waiting = [
         dep for dep in ticket.meta.get("deps", [])
         if dep not in items or items[dep].meta.get("status") != "done"
