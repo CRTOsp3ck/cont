@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+
+from contlib import frontmatter
 
 CONT = Path(__file__).resolve().parent.parent / "bin" / "cont"
 
@@ -77,3 +83,22 @@ def add_ticket(
         kind, "--title", title, "--parent", "EPC-001", "--lane", lane,
         "--deps", deps, "--touches", touches, "--spec", "PRODUCT.md#feature-one",
     )
+
+
+def set_gates(top: Path, lane: str, gates: list[dict]) -> None:
+    """Set a lane's gates in the project's pack; lane "integration" sets the integration gates."""
+    path = top / "docs/pack.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if lane == "integration":
+        manifest["integration_gates"] = gates
+    else:
+        manifest["gates"][lane] = gates
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+
+
+def set_status(top: Path, ticket_id: str, status: str, review_round: int = 1) -> None:
+    """Rewrite a ticket's header directly, without the rules `cont` applies."""
+    path = next((top / "docs/board/tickets").glob(f"{ticket_id}*.md"))
+    meta, body = frontmatter.parse(path.read_text(encoding="utf-8"), str(path))
+    meta.update(status=status, review_round=review_round)
+    path.write_text(frontmatter.dump(meta, body), encoding="utf-8")

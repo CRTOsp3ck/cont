@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from contlib import __version__, doctor, frontmatter, items, pack, store
+from contlib import __version__, checks, doctor, frontmatter, items, pack, store
 
 _PACKS = Path(__file__).resolve().parents[2] / "packs"
 
@@ -126,6 +126,29 @@ def _validate(args: argparse.Namespace) -> int:
 COMMANDS["validate"] = _validate
 
 
+def _check(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    # Locked only to read: gates can run for minutes and must not block the board.
+    with store.board_lock(project):
+        item = store.load_items(project).get(args.id)
+    if item is None or item.kind not in items.TICKET_KINDS:
+        raise store.Refused(f"no ticket with id {args.id}")
+    cwd = Path(args.cwd).resolve()
+    outcome = checks.run_checks(project, item, args.stage, cwd, record=not args.no_record)
+    for result in outcome["results"]:
+        line = f"{result['name']} exit={result['exit']} {result['seconds']}s"
+        if args.no_record:  # there is no record to say where the output went
+            line += f" log={result['log']}"
+        print(" ".join(line.splitlines()))
+    if not outcome["ok"]:
+        failed = sum(result["exit"] != 0 for result in outcome["results"])
+        raise store.Refused(f"gates failed: {failed} of {len(outcome['results'])}")
+    return 0
+
+
+COMMANDS["check"] = _check
+
+
 def _add_new_arguments(parser: argparse.ArgumentParser) -> None:
     kinds = parser.add_subparsers(dest="kind", metavar="KIND", required=True)
     for kind in store.KINDS:
@@ -164,6 +187,10 @@ def build_parser() -> argparse.ArgumentParser:
     commands["doctor"].add_argument("--json", action="store_true")
     _add_new_arguments(commands["new"])
     commands["restamp"].add_argument("id", metavar="ID")
+    commands["check"].add_argument("id", metavar="ID")
+    commands["check"].add_argument("--stage", choices=tuple(checks.STAGES), default="lane")
+    commands["check"].add_argument("--cwd", default=".", metavar="DIR")
+    commands["check"].add_argument("--no-record", action="store_true")
     return parser
 
 

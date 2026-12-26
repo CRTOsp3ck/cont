@@ -1,13 +1,9 @@
 """Checking that the tools a project's pack needs are installed. Installs nothing."""
 from __future__ import annotations
 
-import contextlib
-import os
-import signal
-import subprocess
 from pathlib import Path
 
-from contlib import store
+from contlib import shell, store
 
 CHECK_TIMEOUT = 30  # seconds
 
@@ -40,22 +36,4 @@ def _state(entry: dict, cwd: Path) -> str:
 
 
 def _passes(check: str, cwd: Path) -> bool:
-    # No pipes, and a process group of its own: a check that hangs can be killed with
-    # everything it started, and never holds up the wait.
-    process = subprocess.Popen(
-        ["/bin/sh", "-c", check],
-        cwd=cwd,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    try:
-        return process.wait(timeout=CHECK_TIMEOUT) == 0
-    except subprocess.TimeoutExpired:
-        return False
-    finally:
-        if process.returncode is None:  # timed out or interrupted
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+    return shell.run(check, cwd, CHECK_TIMEOUT) == 0
