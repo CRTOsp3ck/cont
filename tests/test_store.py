@@ -22,7 +22,7 @@ FILES = [
     "docs/project.md",
     "docs/brief.md",
     "docs/pack.json",
-    "docs/standards/.gitkeep",
+    "docs/standards/general.md",
     "docs/specs/decisions/.gitkeep",
     "docs/specs/changes/.gitkeep",
     "docs/board/.gitignore",
