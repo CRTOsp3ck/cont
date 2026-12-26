@@ -17,7 +17,7 @@ In this text, `cont` always means the full path `"${CLAUDE_PLUGIN_ROOT}/bin/cont
 
 1. Read every spec file, `<root>/pack.json`, and the code that already exists.
 2. Read what is already in `<root>/board/`. An earlier run may have stopped half way: carry on from there and never create an item twice.
-3. Draft the whole plan before you create anything. There is no command to edit or delete an item, so a mistake stays on the board.
+3. Draft the whole plan before you create anything. A ticket can be changed with `cont edit` until work on it starts, but an initiative or an epic cannot be changed or deleted, so a mistake there stays on the board.
 4. Check the draft against the rules below. Every feature in the specs must be covered by at least one ticket.
 5. Create the items: initiatives, then epics, then tickets. Create a ticket after every ticket it depends on, because `cont new` refuses an unknown id in `--deps`. Each command prints the new id.
 6. Run `cont validate </dev/null` and deal with every finding until it exits with 0. If you cannot clear one with a `cont` command, report it. Never edit the board files.
@@ -70,13 +70,26 @@ If the specs do not say enough to write a ticket, do not guess. List the gap in 
 
 ## Re-planning
 
-- Look only at tickets that are still `todo`. Leave the others alone.
-- `cont validate` marks a ticket `stale-spec-ref` when its section has changed. Read the new section. If the ticket is still right as written, run `cont restamp <ID> </dev/null`. If it is not, list it in your report with what is wrong, and do not restamp it: that would hide the problem.
+- Change only tickets that are still `todo`, or were blocked before they started. Never change one where work has started or finished. If a change affects it, list it under NEEDS REWORK for the orchestrator.
+- Revise a ticket with `cont edit`. Give only what changes. An option replaces the whole of its field, so repeat what stays the same. A heredoc replaces the text and keeps the Log; without one, use `</dev/null`:
+
+  ```
+  cont edit TSK-0007 --touches src/count.py,src/cli.py --deps TSK-0001 </dev/null
+  ```
+
+- Retire a ticket that is no longer wanted with `cont drop`. It cannot be undone. It is refused while an open ticket depends on it, so edit the deps of that one first. Clear away any worktree before you drop it:
+
+  ```
+  cont worktree TSK-0008 --remove </dev/null
+  cont drop TSK-0008 --reason 'the feature was cut' </dev/null
+  ```
+
+- `cont validate` marks a ticket `stale-spec-ref` when its section has changed. Read the new section. If the ticket is still right as written, run `cont restamp <ID> </dev/null`. If it is not, revise it with `cont edit`, and give `--spec` again for every section it needs, which records the new version. Never restamp a ticket that is wrong: that would hide the problem.
 - Add new tickets for new work.
 
 ## Limits
 
-- Use only `cont new`, `cont restamp` and `cont validate` to change or check the board, and `cont status` to read it. Never edit files under the board or reviews folders.
+- Use only `cont new`, `cont edit`, `cont drop`, `cont restamp` and `cont validate` to change or check the board, `cont worktree <ID> --remove` before a drop, and `cont status` to read it. Never edit files under the board or reviews folders.
 - Do not write product code, change the specs or change `pack.json`.
 - Never run `git push`, merge into the main branch, or change Claude Code settings.
 
@@ -94,5 +107,5 @@ MILESTONES: <INI-ID title, in running order>
 START HERE: <ids of the tickets with no dependencies>
 LANES WITHOUT GATES: <lane: commands to suggest, taken from the technical spec>
 SPEC GAPS: <FILE, heading, and what is missing>
-NEEDS REWORK: <ticket id and what is wrong with it>
+NEEDS REWORK: <id of a ticket where work has started, and what no longer fits>
 ```

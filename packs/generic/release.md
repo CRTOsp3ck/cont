@@ -4,7 +4,7 @@ Work down the list on the main branch. Run each check and note its result; do no
 
 ## Ready to release
 
-- [ ] Every ticket is `done` and every milestone gate is approved.
+- [ ] Every ticket is `done` or `dropped` and every milestone gate is approved.
 - [ ] Every feature in `PRODUCT.md` works in the release build, or the owner has agreed to leave it out.
 - [ ] No open questions are left in the specs.
 
