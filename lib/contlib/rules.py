@@ -202,20 +202,21 @@ def _passed_review(project: Project, item: Item, to: str) -> str:
     review = _review(project, item)
     if review.get("verdict") != "pass":
         raise Refused(f"{item.id} needs a passing review of round {_round(item)}")
-    tip = _tested_commit(project, item, "lane")
-    if review.get("commit") != tip:
+    if review.get("commit") != _branch_tip(project, item):
         raise Refused(
             f"the code of {item.id} changed after the review of round {_round(item)}; "
-            f"that review does not cover the tip of {gitops.ticket_branch(item.id)}"
+            f"move it to changes_requested and submit it again"
         )
-    return tip
+    return _tested_commit(project, item, "lane")
 
 
 def _failed_in_review(project: Project, item: Item, to: str) -> None:
-    if _review(project, item).get("verdict") != "fail" and not _check_failed(project, item, "lane"):
-        raise Refused(
-            f"{item.id} needs a failing review or a failed check of round {_round(item)}"
-        )
+    review = _review(project, item)
+    if review.get("verdict") == "fail" or _check_failed(project, item, "lane"):
+        return
+    if review.get("verdict") == "pass" and _changed_since(project, item, review):
+        return
+    raise Refused(f"{item.id} needs a failing review or a failed check of round {_round(item)}")
 
 
 def _passed_integration(project: Project, item: Item, to: str) -> str:
@@ -270,6 +271,12 @@ def _review(project: Project, item: Item) -> dict:
         return {}
     meta, _ = frontmatter.parse(path.read_text(encoding="utf-8"), str(path))
     return meta
+
+
+def _changed_since(project: Project, item: Item, review: dict) -> bool:
+    """Whether the ticket's branch has moved on from the commit that was reviewed."""
+    tip = gitops.branch_tip(project.top, gitops.ticket_branch(item.id))
+    return tip is not None and review.get("commit") != tip
 
 
 def _check_failed(project: Project, item: Item, stage: str) -> bool:

@@ -145,6 +145,23 @@ class MoveTests(RulesCase):
         self.check(tree)
         self.assertIn("after the review", self.refused("move", self.tid, "verified"))
 
+    def test_stale_pass_review_goes_back_for_another_round(self) -> None:
+        tree = self.submit()
+        self.check(tree)
+        self.review()
+        self.refused("move", self.tid, "changes_requested")  # the review still holds
+        self.commit(tree, "later.txt")
+        message = self.refused("move", self.tid, "verified")
+        self.assertIn("changes_requested", message)
+        self.assertIn("after the review", message)
+        self.ok("move", self.tid, "changes_requested")
+        self.ok("move", self.tid, "in_progress")
+        self.ok("move", self.tid, "in_review")
+        self.assertEqual(ticket(self.top, self.tid)[0]["review_round"], 2)
+        self.check(tree)
+        self.review()
+        self.ok("move", self.tid, "verified")
+
     def test_verified_stores_the_verified_commit(self) -> None:
         tree = self.submit()
         self.assertNotIn("verified_commit", ticket(self.top, self.tid)[0])
