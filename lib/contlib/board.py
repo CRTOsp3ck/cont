@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from contlib import ready, rules, store
+from contlib import phases, ready, store
 from contlib.items import FINISHED, STATUSES, TICKET_KINDS
 from contlib.store import Item, Project
 
@@ -83,7 +83,7 @@ def summary(project: Project, items: dict[str, Item]) -> dict:
         (item for item in items.values() if item.kind in TICKET_KINDS), key=lambda item: item.id
     )
     milestone = str(project.meta.get("milestone", ""))
-    in_milestone = rules.tickets_under(items, milestone)
+    in_milestone = phases.tickets_under(items, milestone)
     return {
         "top": str(project.top),
         "root": str(project.root),
@@ -92,7 +92,7 @@ def summary(project: Project, items: dict[str, Item]) -> dict:
         "milestone": milestone,
         "milestone_complete": bool(in_milestone)
         and all(item.meta.get("status") in FINISHED for item in in_milestone),
-        "gates": rules.approved_gates(project),
+        "gates": phases.approved_gates(project),
         "counts": _counts(items),
         "active": [
             {

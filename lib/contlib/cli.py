@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from contlib import (
-    __version__, board, checks, doctor, frontmatter, gitops, items, pack, ready, replan, rules,
-    store,
+    __version__, board, checks, doctor, frontmatter, gitops, items, pack, phases, ready, replan,
+    rules, store,
 )
 
 _PACKS = Path(__file__).resolve().parents[2] / "packs"
@@ -346,7 +346,7 @@ COMMANDS["board"] = _board
 def _gate(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
     with _changing_board(project):
-        rules.approve_gate(project, store.load_items(project), args.name)
+        phases.approve_gate(project, store.load_items(project), args.name)
     return 0
 
 
@@ -359,7 +359,7 @@ def _phase(args: argparse.Namespace) -> int:
         print(project.meta.get("phase", ""))
         return 0
     with _changing_board(project):
-        rules.set_phase(project, store.load_items(project), args.name)
+        phases.set_phase(project, store.load_items(project), args.name)
     return 0
 
 
@@ -369,7 +369,7 @@ COMMANDS["phase"] = _phase
 def _milestone(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
     with _changing_board(project):
-        rules.set_milestone(project, store.load_items(project), args.id)
+        phases.set_milestone(project, store.load_items(project), args.id)
     return 0
 
 
