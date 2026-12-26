@@ -2,20 +2,31 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import select
 import stat
 import sys
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
-from contlib import __version__, checks, doctor, frontmatter, gitops, items, pack, rules, store
+from contlib import (
+    __version__, board, checks, doctor, frontmatter, gitops, items, pack, ready, rules, store,
+)
 
 _PACKS = Path(__file__).resolve().parents[2] / "packs"
 
 # Command name to handler. A handler takes the parsed arguments and returns an exit code.
 COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {}
+
+
+@contextlib.contextmanager
+def _changing_board(project: store.Project) -> Iterator[None]:
+    """Hold the board for a change, then bring BOARD.md up to date if it succeeded."""
+    with store.board_lock(project):
+        yield
+        board.write(project)
 
 
 def _init(args: argparse.Namespace) -> int:
@@ -62,7 +73,7 @@ def _new(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
     # Read before locking: a slow writer on stdin must not hold up the board.
     body = _piped_text() if args.kind in items.TICKET_KINDS else ""
-    with store.board_lock(project):
+    with _changing_board(project):
         print(_new_item(project, args, body))
     return 0
 
@@ -106,7 +117,7 @@ COMMANDS["new"] = _new
 
 def _restamp(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
-    with store.board_lock(project):
+    with _changing_board(project):
         items.restamp(project, args.id)
     return 0
 
@@ -153,7 +164,7 @@ COMMANDS["check"] = _check
 
 def _claim(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
-    with store.board_lock(project):
+    with _changing_board(project):
         rules.claim(project, store.load_items(project), args.id, args.builder)
     return 0
 
@@ -163,7 +174,7 @@ COMMANDS["claim"] = _claim
 
 def _move(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
-    with store.board_lock(project):
+    with _changing_board(project):
         rules.move(project, store.load_items(project), args.id, args.status, args.reason)
     return 0
 
@@ -173,7 +184,7 @@ COMMANDS["move"] = _move
 
 def _unblock(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
-    with store.board_lock(project):
+    with _changing_board(project):
         rules.unblock(project, store.load_items(project), args.id, args.rounds)
     return 0
 
@@ -183,7 +194,7 @@ COMMANDS["unblock"] = _unblock
 
 def _merge(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
-    with store.board_lock(project):
+    with _changing_board(project):
         print(rules.merge(project, store.load_items(project), args.id))
     return 0
 
@@ -193,7 +204,7 @@ COMMANDS["merge"] = _merge
 
 def _note(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
-    with store.board_lock(project):
+    with _changing_board(project):
         rules.note(project, store.load_items(project), args.id, args.text)
     return 0
 
@@ -204,7 +215,7 @@ COMMANDS["note"] = _note
 def _review(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
     body = _piped_text()  # before locking, as in `new`
-    with store.board_lock(project):
+    with _changing_board(project):
         item = rules.ticket(store.load_items(project), args.id)
         # From where the reviewer stands, so that HEAD means the checkout they read.
         commit = gitops.resolve_commit(Path.cwd(), args.commit)
@@ -227,6 +238,103 @@ def _worktree(args: argparse.Namespace) -> int:
 
 
 COMMANDS["worktree"] = _worktree
+
+
+def _next(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    with store.board_lock(project):
+        found = ready.next_tickets(project, store.load_items(project))
+    if args.json:
+        entries = [
+            {
+                "id": item.id,
+                "lane": item.meta.get("lane", ""),
+                "title": item.meta.get("title", ""),
+                "touches": item.meta.get("touches", []),
+            }
+            for item in found
+        ]
+        print(json.dumps(entries, indent=2))
+    else:
+        for item in found:
+            print(f"{item.id} {item.meta.get('lane', '')} {item.meta.get('title', '')}")
+    return 0
+
+
+COMMANDS["next"] = _next
+
+
+def _status(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    with store.board_lock(project):
+        report = board.summary(project, store.load_items(project))
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print("\n".join(_status_lines(report)))
+    return 0
+
+
+def _status_lines(report: dict) -> list[str]:
+    complete = " (complete)" if report["milestone_complete"] else ""
+    gates = ", ".join(f"{name} {day}" for name, day in report["gates"].items())
+    counts = ", ".join(f"{name} {count}" for name, count in report["counts"].items() if count)
+    return [
+        f"phase: {report['phase']}",
+        f"milestone: {report['milestone'] or 'none'}{complete}",
+        f"gates: {gates or 'none'}",
+        f"tickets: {counts or 'none'}",
+        *(
+            f"active: {entry['id']} {entry['status']} {entry['builder']}"
+            for entry in report["active"]
+        ),
+        *(f"blocked: {entry['id']} {entry['reason']}" for entry in report["blocked"]),
+    ]
+
+
+COMMANDS["status"] = _status
+
+
+def _board(args: argparse.Namespace) -> int:
+    with _changing_board(store.find_project(Path.cwd())):
+        pass  # nothing to change: only BOARD.md is wanted
+    return 0
+
+
+COMMANDS["board"] = _board
+
+
+def _gate(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    with _changing_board(project):
+        rules.approve_gate(project, store.load_items(project), args.name)
+    return 0
+
+
+COMMANDS["gate"] = _gate
+
+
+def _phase(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    if args.name is None:
+        print(project.meta.get("phase", ""))
+        return 0
+    with _changing_board(project):
+        rules.set_phase(project, store.load_items(project), args.name)
+    return 0
+
+
+COMMANDS["phase"] = _phase
+
+
+def _milestone(args: argparse.Namespace) -> int:
+    project = store.find_project(Path.cwd())
+    with _changing_board(project):
+        rules.set_milestone(project, store.load_items(project), args.id)
+    return 0
+
+
+COMMANDS["milestone"] = _milestone
 
 
 def _add_new_arguments(parser: argparse.ArgumentParser) -> None:
@@ -270,7 +378,12 @@ def build_parser() -> argparse.ArgumentParser:
     commands["init"].add_argument(
         "--root", default="docs", metavar="DIR", help="relative to the top of the project"
     )
-    commands["doctor"].add_argument("--json", action="store_true")
+    for name in ("doctor", "next", "status"):
+        commands[name].add_argument("--json", action="store_true")
+    commands["gate"].add_argument("action", choices=("approve",))
+    commands["gate"].add_argument("name", metavar="NAME")
+    commands["phase"].add_argument("name", nargs="?", metavar="NAME")
+    commands["milestone"].add_argument("id", metavar="INI-ID")
     _add_new_arguments(commands["new"])
     commands["restamp"].add_argument("id", metavar="ID")
     commands["check"].add_argument("id", metavar="ID")
