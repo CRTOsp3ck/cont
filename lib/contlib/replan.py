@@ -1,6 +1,7 @@
 """Revising and retiring tickets, for re-planning.
 
-Once work on a ticket has started, only its spec references and a wider `touches` can change.
+Once work on a ticket has started, only its spec references and a wider `touches` can change,
+and it is retired only by abandoning it.
 
 Like `rules`, every function here edits the board, so the caller must hold
 `store.board_lock` and must have loaded `items` inside it.
@@ -89,12 +90,25 @@ def edit(project: Project, items: dict[str, Item], ticket_id: str, changes: Chan
         item.path.rename(item.path.with_name(board_items.file_name(item.id, meta["title"])))
 
 
-def drop(project: Project, items: dict[str, Item], ticket_id: str, reason: str) -> None:
-    """Retire a ticket for good. Nothing open may be left waiting for it."""
+def drop(
+    project: Project, items: dict[str, Item], ticket_id: str, reason: str, abandon: bool = False
+) -> None:
+    """Retire a ticket for good. Nothing open may be left waiting for it.
+
+    A started ticket is only retired with `abandon`. Its branch and worktree are left alone.
+    """
     if not reason.strip():
         raise store.BadUsage("--reason cannot be empty")
     item = rules.ticket(items, ticket_id)
-    _require_not_started(item, "finish it or send it back before dropping it")
+    rules.require_not_dropped(item)
+    status = item.meta.get("status")
+    started = not _is_not_started(item)
+    if started and (status == "done" or not abandon):
+        offer = "" if status == "done" else ", or the owner can abandon it with --abandon"
+        raise Refused(
+            f"{item.id} is {_status_said(item)}: work has started, "
+            f"so finish it or send it back before dropping it{offer}"
+        )
     waiting = sorted(
         other.id for other in items.values()
         if other.kind in board_items.TICKET_KINDS
@@ -106,7 +120,10 @@ def drop(project: Project, items: dict[str, Item], ticket_id: str, reason: str) 
             f"these tickets depend on {item.id}: {', '.join(waiting)}; "
             f"edit their deps first"
         )
-    rules.add_log(item, f"dropped from todo: {reason}")
+    if started:  # the history shows that work was thrown away
+        rules.add_log(item, f"abandoned: {reason} (was {_status_said(item)})")
+    else:
+        rules.add_log(item, f"dropped from todo: {reason}")
     item.meta.update(status="dropped", blocked_from="", blocked_reason="")
     store.save_item(project, item)
 
@@ -121,12 +138,6 @@ def _is_not_started(item: Item) -> bool:
 def _status_said(item: Item) -> str:
     status = item.meta.get("status")
     return f"blocked from {item.meta.get('blocked_from')}" if status == "blocked" else str(status)
-
-
-def _require_not_started(item: Item, consequence: str) -> None:
-    rules.require_not_dropped(item)
-    if not _is_not_started(item):
-        raise Refused(f"{item.id} is {_status_said(item)}: work has started, so {consequence}")
 
 
 def _require_open_to(item: Item, changes: Changes) -> None:

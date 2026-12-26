@@ -142,7 +142,9 @@ COMMANDS["edit"] = _edit
 def _drop(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
     with _changing_board(project):
-        replan.drop(project, store.load_items(project), args.id, args.reason)
+        replan.drop(
+            project, store.load_items(project), args.id, args.reason, abandon=args.abandon
+        )
     return 0
 
 
@@ -406,6 +408,7 @@ def _add_replan_arguments(edit: argparse.ArgumentParser, drop: argparse.Argument
     edit.add_argument("--parent", metavar="EPC-ID")
     drop.add_argument("id", metavar="ID")
     drop.add_argument("--reason", required=True, metavar="TEXT")
+    drop.add_argument("--abandon", action="store_true", help="drop a ticket even if started")
 
 
 def _whole_number(text: str) -> int:

@@ -13,7 +13,7 @@ from helpers import (
     add_ticket, cont, frontmatter, make_project, make_repo, set_gates, set_project, set_status,
 )
 from test_ready import set_ticket
-from test_rules import FAILING, PASSING, RulesCase, ticket
+from test_rules import FAILING, PASSING, RulesCase, git, ticket
 
 PLUGIN = Path(__file__).resolve().parent.parent
 ALL_GATES = ("gate_specs", "gate_board", "gate_release", "gate_milestone_INI_001")
@@ -265,6 +265,94 @@ class DroppedTests(GapCase):
         tree = Path(self.ok("worktree", self.tid))
         self.ok("worktree", self.tid, "--remove")
         self.assertFalse(tree.exists())
+
+
+class AbandonTests(GapCase):
+    def abandon(self, tid: str | None = None) -> None:
+        self.ok("drop", tid or self.tid, "--reason", "not wanted", "--abandon")
+
+    def assert_abandoned(self, was: str) -> None:
+        meta, body = ticket(self.top, self.tid)
+        self.assertEqual((meta["status"], meta["blocked_from"]), ("dropped", ""))
+        self.assertIn(f"abandoned: not wanted (was {was})", body)
+        self.assertTrue(git(self.top, "branch", "--list", f"cont/{self.tid}"))
+
+    def test_from_in_progress(self) -> None:
+        self.ok("claim", self.tid, "--builder", "b1")
+        self.ok("worktree", self.tid)
+        self.abandon()
+        self.assert_abandoned("in_progress")
+
+    def test_from_in_review(self) -> None:
+        self.submit()
+        self.abandon()
+        self.assert_abandoned("in_review")
+
+    def test_from_verified(self) -> None:
+        tree = self.verify()
+        self.abandon()
+        self.assert_abandoned("verified")
+        self.assertTrue(tree.is_dir())  # left alone until asked
+        self.refused("merge", self.tid)
+
+    def test_from_blocked_from_in_progress(self) -> None:
+        self.ok("claim", self.tid, "--builder", "b1")
+        self.ok("worktree", self.tid)
+        self.ok("move", self.tid, "blocked", "--reason", "stuck")
+        self.abandon()
+        self.assert_abandoned("blocked from in_progress")
+
+    def test_from_the_other_started_statuses(self) -> None:
+        for status in ("changes_requested", "integrating"):
+            with self.subTest(status):
+                set_status(self.top, self.tid, status)
+                self.abandon()
+                self.assertEqual(self.status(), "dropped")
+
+    def test_refused_on_done_and_dropped(self) -> None:
+        for status in ("done", "dropped"):
+            set_status(self.top, self.tid, status)
+            before = ticket(self.top, self.tid)
+            self.assertIn(status, self.refused("drop", self.tid, "--reason", "r", "--abandon"))
+            self.assertEqual(ticket(self.top, self.tid), before)
+
+    def test_without_the_flag_a_started_ticket_is_refused_and_told_of_it(self) -> None:
+        self.ok("claim", self.tid, "--builder", "b1")
+        self.assertIn("--abandon", self.refused("drop", self.tid, "--reason", "r"))
+        self.assertEqual(self.status(), "in_progress")
+
+    def test_on_a_todo_ticket_it_is_a_plain_drop(self) -> None:
+        self.abandon()
+        body = ticket(self.top, self.tid)[1]
+        self.assertIn("dropped from todo: not wanted", body)
+        self.assertNotIn("abandoned", body)
+
+    def test_open_dependants_and_an_empty_reason_still_refuse_it(self) -> None:
+        other = add_ticket(self.top, deps=self.tid)
+        self.ok("claim", self.tid, "--builder", "b1")
+        self.assertIn(other, self.refused("drop", self.tid, "--reason", "r", "--abandon"))
+        result = cont(self.top, "drop", self.tid, "--reason", " ", "--abandon")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(self.status(), "in_progress")
+
+    def test_it_frees_paths_slot_milestone_and_worktree(self) -> None:
+        initiative = self.ok("new", "initiative", "--title", "M", "--milestone")
+        epic = self.ok("new", "epic", "--title", "E", "--parent", initiative)
+        self.ok("edit", self.tid, "--parent", epic, "--touches", "src")
+        other = add_ticket(self.top, touches="src/a")
+        self.ok("milestone", initiative)
+        set_project(self.top, max_parallel=1)
+        self.ok("claim", self.tid, "--builder", "b1")
+        tree = Path(self.ok("worktree", self.tid))
+        self.refused("claim", other, "--builder", "b2")
+        self.abandon()
+        self.assertIn(f"{self.tid} T (dropped)", (self.top / "docs/board/BOARD.md").read_text())
+        self.ok("claim", other, "--builder", "b2")
+        self.assertTrue(json.loads(self.ok("status", "--json"))["milestone_complete"])
+        self.ok("gate", "approve", f"milestone-{initiative}")
+        self.ok("worktree", self.tid, "--remove")
+        self.assertFalse(tree.exists())
+        self.assertTrue(git(self.top, "branch", "--list", f"cont/{self.tid}"))
 
 
 class GuardHookTests(unittest.TestCase):
