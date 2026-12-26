@@ -3,19 +3,23 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
-from helpers import GIT_ENV, add_ticket, cont, make_project, set_gates, set_status
+from helpers import GIT_ENV, _git, add_ticket, cont, make_project, set_gates, set_status
 
 from contlib import checks, store
 
 
 def gate(name: str, cmd: str, timeout: int = 60) -> dict:
     return {"name": name, "cmd": cmd, "timeout": timeout}
+
+
+CONT = Path(__file__).resolve().parent.parent / "bin/cont"
 
 
 def alive(pid: int) -> bool:
@@ -32,9 +36,24 @@ class CheckTest(unittest.TestCase):
         self.ticket = add_ticket(self.top)
         set_status(self.top, self.ticket, "in_review")
         self.reviews = self.top / "docs/reviews" / self.ticket
+        self.outside = Path(tempfile.mkdtemp(prefix="cont-test-"))
+        self.addCleanup(shutil.rmtree, self.outside, ignore_errors=True)
+        self.commit()
+
+    def commit(self):
+        """Recorded checks need a clean checkout."""
+        _git(self.top, "add", "-A")
+        _git(self.top, "commit", "--allow-empty", "-m", "work")
 
     def gates(self, *gates, lane="code"):
         set_gates(self.top, lane, list(gates))
+        self.commit()
+
+    def wait_until_dead(self, pids):
+        deadline = time.monotonic() + 2
+        while any(map(alive, pids)) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual([pid for pid in pids if alive(pid)], [])
 
     def check(self, *args, cwd=None):
         return cont(cwd or self.top, "check", self.ticket, *args)
@@ -86,9 +105,9 @@ class CheckTest(unittest.TestCase):
                 self.assertFalse(self.reviews.exists())
 
     def test_timeout_kills_process_group(self):
-        pids = self.top / "pids"
+        pids = self.outside / "pids"
         self.gates(
-            gate("slow", "sleep 30 & echo $! > pids; sleep 30 & echo $! >> pids; wait", 1),
+            gate("slow", f"sleep 30 & echo $! > '{pids}'; sleep 30 & echo $! >> '{pids}'; wait", 1),
             gate("brief", 'sh -c "sleep 30 & sleep 30"', 1),
         )
         started = time.monotonic()
@@ -98,10 +117,7 @@ class CheckTest(unittest.TestCase):
         self.assertEqual([r["exit"] for r in self.record()["results"]], [124, 124])
         children = [int(line) for line in pids.read_text().split()]
         self.assertEqual(len(children), 2)
-        deadline = time.monotonic() + 2
-        while any(map(alive, children)) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertEqual([pid for pid in children if alive(pid)], [])
+        self.wait_until_dead(children)
 
     def test_large_output_goes_to_log(self):
         size = 20 * 1024 * 1024
@@ -176,8 +192,7 @@ class CheckTest(unittest.TestCase):
 
     def test_board_is_not_locked_while_gates_run(self):
         # The gate itself needs the lock: it would time out if `check` still held it.
-        cli = Path(__file__).resolve().parent.parent / "bin/cont"
-        self.gates(gate("add", f"'{cli}' new initiative --title Second", 20))
+        self.gates(gate("add", f"'{CONT}' new initiative --title Second", 20))
         result = self.check()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -200,6 +215,90 @@ class CheckTest(unittest.TestCase):
         record = self.reviews / "round-1.lane.checks.json"
         self.gates(gate("one", f"test ! -e '{record}'"))
         self.assertEqual(self.check().returncode, 0)
+
+    def test_recorded_check_refused_on_a_dirty_checkout(self):
+        (self.top / "tracked").write_text("one\n")
+        (self.top / ".gitignore").write_text("ignored\n")
+        self.gates(gate("one", f"touch '{self.outside}/ran'"))
+        for name in ("untracked src", "tracked"):
+            with self.subTest(name=name):
+                (self.top / name).write_text("two\n")
+                result = self.check()
+                self.assertEqual(result.returncode, 1)
+                self.assertTrue(result.stderr.startswith("refused:"), result.stderr)
+                self.assertIn(name, result.stderr)
+                self.assertFalse((self.outside / "ran").exists())
+                self.assertFalse(self.reviews.exists())
+                self.assertEqual(self.check("--no-record").returncode, 0)
+                (self.outside / "ran").unlink()
+                self.commit()
+
+    def test_ignored_board_and_review_files_do_not_make_a_checkout_dirty(self):
+        (self.top / ".gitignore").write_text("ignored\n")
+        self.gates(gate("one", "true"))
+        (self.top / "ignored").write_text("x")
+        set_status(self.top, self.ticket, "in_review", review_round=2)
+        self.reviews.mkdir(parents=True)
+        (self.reviews / "note.md").write_text("x")
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_checkout_changed_during_the_run_records_ok_false(self):
+        changes = {
+            "new commit": "git commit -q --allow-empty -m during",
+            "new file": "touch made-by-gate",
+        }
+        for label, cmd in changes.items():
+            with self.subTest(label):
+                self.gates(gate("change", cmd))
+                result = self.check()
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "refused: checkout changed during the run\n")
+                self.assertEqual(len(result.stdout.splitlines()), 1)
+                record = self.record()
+                self.assertEqual(
+                    (record["ok"], record["error"]), (False, "checkout changed during the run")
+                )
+
+    def test_ticket_that_moved_on_gets_no_record(self):
+        path = next((self.top / "docs/board/tickets").glob(f"{self.ticket}*.md"))
+        for old, new in (
+            ("status: in_review", "status: blocked"), ("review_round: 1", "review_round: 2")
+        ):
+            with self.subTest(new=new):
+                set_status(self.top, self.ticket, "in_review")
+                self.gates(gate("move", f"sed 's/{old}/{new}/' '{path}' > '{path}.tmp' "
+                                        f"&& mv '{path}.tmp' '{path}'"))
+                result = self.check()
+                self.assertEqual(result.returncode, 1)
+                self.assertTrue(result.stderr.startswith("refused:"), result.stderr)
+                self.assertIn("moved on during the check", result.stderr)
+                self.assertIn(new, path.read_text())
+                self.assertEqual(list(self.reviews.glob("*.json")), [])
+
+    def test_stopping_cont_stops_the_gate(self):
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signal=number.name):
+                pids = self.outside / number.name
+                self.gates(gate("long", f"sleep 30 & echo $! > '{pids}'; wait"))
+                process = subprocess.Popen(
+                    [str(CONT), "check", self.ticket],
+                    cwd=self.top,
+                    env=GIT_ENV,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                self.addCleanup(process.wait)
+                self.addCleanup(process.kill)
+                deadline = time.monotonic() + 10
+                while not (pids.exists() and pids.read_text().endswith("\n")):
+                    self.assertLess(time.monotonic(), deadline, "the gate never started")
+                    time.sleep(0.05)
+                process.send_signal(number)
+                self.assertEqual(process.wait(timeout=5), 128 + number)
+                self.wait_until_dead([int(pids.read_text())])
+                self.assertEqual(list(self.reviews.glob("*.json")), [])
 
     def test_load_check_record(self):
         self.gates(gate("one", "true"))

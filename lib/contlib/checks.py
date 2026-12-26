@@ -20,8 +20,10 @@ TIMED_OUT = 124  # the exit value of `timeout`
 def run_checks(project: Project, item: Item, stage: str, cwd: Path, record: bool) -> dict:
     """Run every gate of the stage in `cwd`. With `record`, keep the result under reviews/.
 
-    Takes no lock: gates can run for minutes. Log paths are relative to the root
-    when recorded, and absolute otherwise.
+    No lock is held while gates run, because they can take minutes; the caller must
+    not hold it either. A recorded run needs a clean checkout, and takes the lock to
+    write its record. Log paths are relative to the root when recorded, and absolute
+    otherwise.
     """
     needed = STAGES[stage]
     status = item.meta.get("status")
@@ -39,6 +41,10 @@ def run_checks(project: Project, item: Item, stage: str, cwd: Path, record: bool
     commit = _head(cwd)
 
     if record:
+        dirty = _dirty_paths(project, cwd)
+        if dirty:
+            shown = ", ".join(dirty[:5]) + (", ..." if len(dirty) > 5 else "")
+            raise Refused(f"uncommitted changes in {cwd}: {shown}")
         # An earlier result must not stand for a run that is interrupted.
         _record_path(project, item.id, round_no, stage).unlink(missing_ok=True)
         logs = project.reviews / item.id / "logs"
@@ -65,9 +71,21 @@ def run_checks(project: Project, item: Item, stage: str, cwd: Path, record: bool
         "results": results,
     }
     if record:
-        path = _record_path(project, item.id, round_no, stage)
-        store.write_atomic(path, json.dumps(outcome, indent=2) + "\n")
+        if _head(cwd) != commit or _dirty_paths(project, cwd):
+            outcome.update(ok=False, error="checkout changed during the run")
+        _write_record(project, item, outcome)
     return outcome
+
+
+def _write_record(project: Project, item: Item, outcome: dict) -> None:
+    """Write the record, unless the ticket has moved on since `item` was read."""
+    with store.board_lock(project):
+        now = store.load_items(project).get(item.id)
+        read_at_start = (item.meta.get("status"), item.meta.get("review_round"))
+        if now is None or (now.meta.get("status"), now.meta.get("review_round")) != read_at_start:
+            raise Refused(f"{item.id} moved on during the check; nothing recorded")
+        path = _record_path(project, item.id, outcome["round"], outcome["stage"])
+        store.write_atomic(path, json.dumps(outcome, indent=2) + "\n")
 
 
 def load_check_record(project: Project, ticket_id: str, round_no: int, stage: str) -> dict | None:
@@ -93,6 +111,33 @@ def _head(cwd: Path) -> str:
     if result.returncode != 0:
         raise Refused(f"{cwd} is not inside a git checkout with a commit")
     return result.stdout.strip()
+
+
+def _dirty_paths(project: Project, cwd: Path) -> list[str]:
+    """Return the changed and untracked paths of the checkout that `cwd` is in.
+
+    Ignored files do not count, nor does the board or reviews, which cont itself writes.
+    """
+    result = subprocess.run(
+        ["git", "--no-optional-locks", "-C", str(cwd),
+         "status", "--porcelain", "-z", "--untracked-files=all"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise Refused(f"cannot read the git status of {cwd}: {result.stderr.strip()}")
+    ours = tuple(
+        folder.relative_to(project.top).as_posix() + "/"
+        for folder in (project.board, project.reviews)
+    )
+    paths = []
+    entries = iter(result.stdout.split("\0"))
+    for entry in filter(None, entries):
+        state, names = entry[:2], [entry[3:]]
+        if "R" in state or "C" in state:
+            names.append(next(entries))  # the old name follows as an entry of its own
+        paths.extend(name for name in names if not name.startswith(ours))
+    return paths
 
 
 def _file_names(gates: list[dict]) -> list[str]:

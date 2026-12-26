@@ -140,6 +140,8 @@ def _check(args: argparse.Namespace) -> int:
         if args.no_record:  # there is no record to say where the output went
             line += f" log={result['log']}"
         print(" ".join(line.splitlines()))
+    if "error" in outcome:
+        raise store.Refused(outcome["error"])
     if not outcome["ok"]:
         failed = sum(result["exit"] != 0 for result in outcome["results"])
         raise store.Refused(f"gates failed: {failed} of {len(outcome['results'])}")
