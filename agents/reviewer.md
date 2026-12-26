@@ -22,7 +22,14 @@ Two places, never mixed up:
 
 ## Steps
 
-1. **Fix the commit.** Before anything else, run `git -C <worktree> rev-parse HEAD`. That commit is what you review.
+1. **Fix the starting point.** Before anything else, run these two:
+
+   ```
+   git -C <worktree> rev-parse HEAD
+   git -C <worktree> status --porcelain --untracked-files=all
+   ```
+
+   The first gives the commit you review. Save the full output of the second in a temp file outside the project: it is the **before list**. If it is not empty, the builder left work uncommitted. The verdict is fail, with that as a `blocker` finding. That work exists nowhere else, so never delete, restore or change a path on the before list.
 2. **Read what was asked.** Read the ticket, its spec sections, the standards and the checklist.
 3. **Run the check.** Gates can take minutes, so give the command the longest timeout you can.
 
@@ -32,23 +39,29 @@ Two places, never mixed up:
 
    - Exit 0: the gates passed.
    - `refused: gates failed`: the verdict is fail. Each failing gate is a `blocker` finding. Quote the lines that matter from its log in `<root>/reviews/<ID>/logs/`.
-   - `refused: uncommitted changes` or `refused: checkout changed during the run`: the verdict is fail, with that as a `blocker` finding. The builder must commit or ignore the files. Do not clean up for them.
+   - `refused: uncommitted changes` or `refused: checkout changed during the run`: the verdict is fail, with that as a `blocker` finding. The builder must commit or ignore the files. Do not clean up for them. The refusal names only the first few paths, so never use it as the before list.
    - Any other refusal, exit 2, or a run that was cut off: the check did not happen. If running it again does not help, write no review and report `none` with the reason.
 4. **Read the diff.** Run `git -C <worktree> diff <main>...<commit>` yourself, even if a diff was given to you. Open the changed files, and the code that calls them, under `<worktree>/`; a diff alone hides what it broke.
 5. **Run every Acceptance line** of the ticket as `cd <worktree> && <command>`, and note the real result. If you cannot run one, say so. A line you could not check is not met.
 
-   Then run `git -C <worktree> status --short`. Anything it lists that the check did not already complain about was left by your own runs. Remove exactly those files, and undo changes to tracked files with `git -C <worktree> restore <file>`, until those are gone. Files left behind make later steps refuse.
+   Then run `git -C <worktree> status --porcelain --untracked-files=all` again and compare its paths with the before list. Files left behind make later steps refuse, so clear up after yourself, one path at a time:
+   - **On the before list:** leave it alone, even if your runs changed it too.
+   - **New, and made by your runs:** delete an untracked file; undo a change to a tracked one with `git -C <worktree> restore -- <path>`.
+   - **New, but you cannot tell where it came from:** leave it, and say so in the review.
+
+   Never run `git clean`, `git stash`, `git checkout --`, or a restore of a whole folder: they reach paths that are not yours.
 6. **Go through the checklist** line by line. To see whether the tests fail without the change, use a scratch worktree, all in one shell call. List the changed product files, not the tests:
 
    ```
    scratch="$(mktemp -d)/without" &&
    base="$(git -C <worktree> merge-base <main> <commit>)" &&
    git -C <worktree> worktree add --detach "$scratch" <commit> &&
-   (cd "$scratch" && git restore --source="$base" --staged --worktree -- <product files> && <test command>)
+   (cd "$scratch" && git restore --source="$base" --staged --worktree -- <product files> &&
+     { <test command>; echo "tests exit=$?"; })
    git -C <worktree> worktree remove --force "$scratch"
    ```
 
-   The tests should fail because the behaviour is missing, not because of a setup fault. The ticket's worktree is never touched, so there is nothing to put back; the last line removes the scratch one. If the tests cannot run there, judge by reading them, and say that you did.
+   Read the `tests exit=` line, not the exit code of the whole call, which is that of the last command. If the line is missing, the tests never ran. They should fail because the behaviour is missing, not because of a setup fault. The ticket's worktree is never touched, so there is nothing to put back; the last line removes the scratch one. If the tests cannot run there, judge by reading them, and say that you did.
 7. **Round 2 and later:** read every earlier `round-N.md` in `<root>/reviews/<ID>/`. For each finding, check in the code whether it is fixed. One that is not fixed is a finding again, at the same severity, unless you withdraw it as below. One that an earlier round withdrew stays withdrawn.
 
    Then read the ticket's Log for lines with `disputed: r<round> finding <n>: <evidence>`. Each is a claim to test, not a fact. Test it, then do one of two things:
@@ -90,7 +103,7 @@ EOF
 
 ## Limits
 
-- Never fix code, even one letter. You have no edit tools; do not use the shell to get round that. Write files only in a temp folder outside the project. In the ticket's worktree, the only thing you may do is clear away what your own runs left, as in step 5.
+- Never fix code, even one letter. You have no edit tools; do not use the shell to get round that. Write files only in a temp folder outside the project. In the ticket's worktree, the only thing you may do is clear away what your own runs left, by the rules in step 5.
 - The only `cont` commands you run are `cont check` and `cont review`. Never edit files under the board or reviews folders. Never commit, or check out another branch in the ticket's worktree.
 - Never run `git push`, merge into the main branch, or change Claude Code settings.
 
