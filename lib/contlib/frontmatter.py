@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-TEXT_KEYS = {"title", "blocked_reason"}
+TEXT_KEYS = {"title", "blocked_reason", "builder", "reviewer", "commit"}
 
 _FENCE = "---"
 _DIGITS = re.compile(r"[0-9]+")
@@ -19,6 +19,13 @@ class HeaderError(Exception):
         super().__init__(f"{path}:{line}: {msg}")
         self.path = path
         self.line = line
+        self.msg = msg
+
+
+class HeaderValueError(ValueError):
+    def __init__(self, key: str, msg: str) -> None:
+        super().__init__(f"{key!r}: {msg}")
+        self.key = key
         self.msg = msg
 
 
@@ -57,10 +64,20 @@ def dump(meta: dict, body: str) -> str:
     """Write header values, in their order, followed by the body."""
     lines = [_FENCE]
     for key, value in meta.items():
+        _check(key, value)
         text = _text(value)
         lines.append(f"{key}: {text}" if text else f"{key}:")
     lines.append(_FENCE)
     return "\n".join(lines) + "\n" + body
+
+
+def _check(key: str, value: int | bool | list[str] | str) -> None:
+    """Refuse anything that would not read back as it was written."""
+    items = value if isinstance(value, list) else [value]
+    if any("\n" in str(part) or "\r" in str(part) for part in [key, *items]):
+        raise HeaderValueError(key, "line breaks are not allowed")
+    if isinstance(value, list) and any("," in item for item in value):
+        raise HeaderValueError(key, "list items cannot contain commas")
 
 
 def _value(raw: str) -> int | bool | list[str] | str:

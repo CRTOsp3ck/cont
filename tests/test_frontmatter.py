@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
-from contlib.frontmatter import HeaderError, dump, parse
+from contlib.frontmatter import TEXT_KEYS, HeaderError, HeaderValueError, dump, parse
 
 SRC = "---\nid: TSK-0001\ndeps: [TSK-0002, BUG-0001]\nreview_round: 2\nmilestone: true\ntitle: 2048: the sequel\nbuilder:\n---\nBody\n"
 
@@ -33,6 +33,31 @@ class FrontmatterTest(unittest.TestCase):
         for value in ["2048", "true", "[a, b]"]:
             meta, _ = parse(f"---\ntitle: {value}\nblocked_reason: {value}\n---\n")
             self.assertEqual(meta, {"title": value, "blocked_reason": value})
+
+    def test_names_and_commit_ids_stay_strings(self):
+        self.assertEqual(TEXT_KEYS, {"title", "blocked_reason", "builder", "reviewer", "commit"})
+        meta = {"builder": "007", "reviewer": "true", "commit": "1234567"}
+        self.assertEqual(parse(dump(meta, ""))[0], meta)
+
+    def test_dump_refuses_values_that_would_not_read_back(self):
+        cases = [
+            ({"title": "a\n---\nevil"}, "title"),
+            ({"title": "x\nbuilder: bob"}, "title"),
+            ({"status": "done", "blocked_reason": "x\nstatus: done"}, "blocked_reason"),
+            ({"title": "a\rb"}, "title"),
+            ({"a\nb": "x"}, "a\nb"),
+            ({"a\rb": "x"}, "a\rb"),
+            ({"spec": ["a.md#x\ny"]}, "spec"),
+            ({"spec": ["a.md#x\ry"]}, "spec"),
+            ({"spec": ["a.md#x,y"]}, "spec"),
+        ]
+        for meta, key in cases:
+            with self.subTest(meta=meta):
+                with self.assertRaises(HeaderValueError) as e:
+                    dump(meta, "Body\n")
+                self.assertIsInstance(e.exception, ValueError)
+                self.assertEqual(e.exception.key, key)
+                self.assertTrue(e.exception.msg)
 
     def test_body_is_untouched(self):
         body = "\n## Notes\n---\nkey: value\n\nno final newline"
