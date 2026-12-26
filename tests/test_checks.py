@@ -67,7 +67,7 @@ class CheckTest(unittest.TestCase):
         result = self.check()
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         lines = result.stdout.splitlines()
-        self.assertEqual(len(lines), 2)
+        self.assertEqual(len(lines), 3)  # a line for each gate, then the record's
         self.assertRegex(lines[0], r"^one exit=0 [0-9.]+s$")
         record = self.record()
         self.assertEqual(
@@ -85,7 +85,7 @@ class CheckTest(unittest.TestCase):
         self.gates(gate("bad", "exit 3"), gate("good", "echo ran"))
         result = self.check()
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(len(result.stdout.splitlines()), 2)
+        self.assertEqual(len(result.stdout.splitlines()), 3)
         self.assertEqual(result.stderr, "refused: gates failed: 1 of 2\n")
         record = self.record()
         self.assertFalse(record["ok"])
@@ -271,7 +271,7 @@ class CheckTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 note = "checkout changed during the run; commit the files or add them to .gitignore"
                 self.assertEqual(result.stderr, f"refused: {note}\n")
-                self.assertEqual(len(result.stdout.splitlines()), 1)
+                self.assertEqual(len(result.stdout.splitlines()), 2)
                 record = self.record()
                 self.assertEqual(
                     (record["ok"], record["error"]), (False, note)

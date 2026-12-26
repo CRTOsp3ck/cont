@@ -181,9 +181,12 @@ def _check(args: argparse.Namespace) -> int:
     outcome = checks.run_checks(project, item, args.stage, cwd, record=not args.no_record)
     for result in outcome["results"]:
         line = f"{result['name']} exit={result['exit']} {result['seconds']}s"
-        if args.no_record:  # there is no record to say where the output went
-            line += f" log={result['log']}"
+        # A record's log paths are relative to the root; with none, they are absolute.
+        if args.no_record or result["exit"] != 0:
+            line += f" log={project.root / result['log']}"
         print(" ".join(line.splitlines()))
+    if "record" in outcome:
+        print(" ".join(f"record={outcome['record']}".splitlines()))
     if "warning" in outcome:
         print(" ".join(f"warning: {outcome['warning']}".splitlines()), file=sys.stderr)
     if "error" in outcome:
@@ -265,14 +268,14 @@ COMMANDS["review"] = _review
 
 def _worktree(args: argparse.Namespace) -> int:
     project = store.find_project(Path.cwd())
+    if args.remove:  # open to every ticket, so none is read
+        gitops.remove_worktree(project, args.id)
+        return 0
     with store.board_lock(project):
-        item = store.load_items(project).get(args.id)
+        item = store.load_ticket(project, args.id)
     if item is not None:
         rules.require_not_dropped(item)
-    if args.remove:
-        gitops.remove_worktree(project, args.id)
-    else:
-        print(gitops.ensure_worktree(project, args.id))
+    print(gitops.ensure_worktree(project, args.id))
     return 0
 
 

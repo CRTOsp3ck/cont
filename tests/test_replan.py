@@ -243,7 +243,6 @@ class DropTests(ReplanCase):
             ("check", tid),
             ("check", tid, "--no-record"),
             ("worktree", tid),
-            ("worktree", tid, "--remove"),
         ):
             self.assertIn("is dropped", self.refused(*args, stdin="body"), args)
         self.assertIn("dropped", self.refused("edit", tid, "--title", "X"))

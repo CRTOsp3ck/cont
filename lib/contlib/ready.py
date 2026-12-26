@@ -26,6 +26,25 @@ def overlaps(a: list[str], b: list[str]) -> bool:
     return False
 
 
+def covers(paths: list[str], path: str) -> bool:
+    """Whether some path of the list is, or holds, `path`."""
+    parts = PurePosixPath(path).parts
+    return any(parts[: len(held)] == held for held in (PurePosixPath(p).parts for p in paths))
+
+
+def holder_of(items: dict[str, Item], ticket: Item, touches: list[str]) -> str | None:
+    """Return the id of another ticket that holds any of these paths, or None."""
+    for holder in items.values():
+        if holder.kind not in TICKET_KINDS or holder.id == ticket.id:
+            continue
+        status = holder.meta.get("status")
+        if status == "blocked":
+            status = holder.meta.get("blocked_from")
+        if status in UNMERGED and overlaps(touches, holder.meta.get("touches", [])):
+            return holder.id
+    return None
+
+
 def initiative_of(items: dict[str, Item], ticket: Item) -> Item | None:
     """Return the initiative the ticket belongs to through its epic, or None."""
     epic = items.get(str(ticket.meta.get("epic", "")))
@@ -63,23 +82,34 @@ def can_start(project: Project, items: dict[str, Item], ticket: Item) -> str | N
     ]
     if waiting:
         return f"it waits for {', '.join(waiting)} to be done"
-    milestone = project.meta.get("milestone", "")
-    initiative = initiative_of(items, ticket)
-    if milestone and (initiative is None or initiative.id != milestone):
-        return f"it is not part of the current milestone {milestone}"
+    waits = _future_milestone(project, items, ticket)
+    if waits:
+        return waits
     full = no_slot(project, items, ticket, "in_progress")
     if full:
         return full
-    touches = ticket.meta.get("touches", [])
-    for holder in items.values():
-        if holder.kind not in TICKET_KINDS:
-            continue
-        status = holder.meta.get("status")
-        if status == "blocked":
-            status = holder.meta.get("blocked_from")
-        if status in UNMERGED and overlaps(touches, holder.meta.get("touches", [])):
-            return f"it touches the same paths as {holder.id}"
+    holder = holder_of(items, ticket, ticket.meta.get("touches", []))
+    if holder:
+        return f"it touches the same paths as {holder}"
     return None
+
+
+def _future_milestone(project: Project, items: dict[str, Item], ticket: Item) -> str | None:
+    """Return why the ticket's milestone has not had its turn, or None if it may start."""
+    current = project.meta.get("milestone", "")
+    if not current:
+        return None
+    initiative = initiative_of(items, ticket)
+    if initiative is None:
+        return f"it belongs to no initiative, and the current milestone is {current}"
+    if initiative.id == current or initiative.meta.get("milestone") is not True:
+        return None
+    if project.meta.get(store.gate_key(f"milestone-{initiative.id}")):
+        return None  # late fixes to a milestone that has passed
+    return (
+        f"it belongs to milestone {initiative.id}, which is neither the current milestone "
+        f"{current} nor approved; it waits for its turn"
+    )
 
 
 def no_slot(project: Project, items: dict[str, Item], ticket: Item, status: str) -> str | None:

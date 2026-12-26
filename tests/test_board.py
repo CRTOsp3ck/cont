@@ -270,7 +270,7 @@ class PhaseTests(BoardCase):
         set_gates(self.top, "code", [])
         self.ok("phase", "build")
 
-    def test_phases_move_one_step_or_back_from_build(self) -> None:
+    def test_phases_move_one_step_forward_or_back(self) -> None:
         for name in ("breakdown", "build", "setup", "done"):
             self.refused("phase", name)
         set_project(self.top, phase="build", gate_specs="2026-01-01")
@@ -279,9 +279,10 @@ class PhaseTests(BoardCase):
         self.ok("phase", "breakdown")
         set_project(self.top, phase="build")
         self.ok("phase", "breakdown")
-        self.refused("phase", "specs")  # only build leads back
+        self.ok("phase", "specs")  # any earlier phase but setup can be gone back to
+        self.refused("phase", "setup")
         set_project(self.top, phase="release")
-        self.refused("phase", "specs")
+        self.refused("phase", "setup")
         self.assertEqual(cont(self.top, "phase", "nonsense").returncode, 2)
 
 

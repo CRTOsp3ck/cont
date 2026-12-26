@@ -41,7 +41,7 @@ def _is_inside(path: Path, folder: Path) -> bool:
 
 def main() -> int:
     try:
-        denied = is_guarded(json.load(sys.stdin))
+        denied = is_guarded(json.load(sys.stdin.buffer))
     except Exception:
         return 0
     if not denied:

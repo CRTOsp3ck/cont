@@ -45,7 +45,7 @@ def new_ticket(
     template: Path,
 ) -> str:
     """Add a ticket. An empty body is taken from `template`, if that file exists."""
-    check_ticket(project, kind, parent, lane, deps, touches, specs)
+    check_ticket(project, kind, parent, lane, deps, touches, specs, new_deps=deps)
     refs = [stamp(project, spec) for spec in specs]
 
     if not body.strip():
@@ -74,8 +74,12 @@ def check_ticket(
     deps: list[str],
     touches: list[str],
     specs: list[str],
+    new_deps: list[str],
 ) -> None:
-    """Refuse fields a ticket cannot have. Only the number of `specs` is looked at."""
+    """Refuse fields a ticket cannot have. Only the number of `specs` is looked at.
+
+    `new_deps` are the dependencies being given now, which cannot name a dropped ticket.
+    """
     _require_parent(project, parent, "epic")
     if lane not in project.pack["lanes"]:
         raise Refused(f"unknown lane: {lane}")
@@ -90,6 +94,8 @@ def check_ticket(
     for dep in deps:
         if dep not in board or board[dep].kind not in TICKET_KINDS:
             raise Refused(f"no ticket with id {dep}")
+        if dep in new_deps and board[dep].meta.get("status") == "dropped":
+            raise Refused(f"{dep} is dropped; nothing can depend on it")
 
 
 def _require_parent(project: Project, parent: str, kind: str) -> None:
@@ -203,6 +209,9 @@ def restamp(project: Project, ticket_id: str) -> None:
     item = store.load_items(project).get(ticket_id)
     if item is None or item.kind not in TICKET_KINDS:
         raise Refused(f"no ticket with id {ticket_id}")
+    status = item.meta.get("status")
+    if status in FINISHED:
+        raise Refused(f"{item.id} is {status}; a finished ticket is not stamped again")
     refs = item.meta.get("spec_refs", [])
     item.meta["spec_refs"] = [stamp(project, split_ref(ref)[0]) for ref in refs]
     store.save_item(project, item)
@@ -263,7 +272,8 @@ def _check_ticket(
     refs = item.meta.get("spec_refs", [])
     if item.kind == "task" and not refs:
         found("no-spec-ref", "a task needs at least one spec reference")
-    for ref in refs:
+    # Finished work is not judged again against a spec that has moved on.
+    for ref in [] if status in FINISHED else refs:
         target, recorded = split_ref(ref)
         current = current_hash(project, target)
         if current is None:

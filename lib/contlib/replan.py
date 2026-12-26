@@ -1,4 +1,6 @@
-"""Revising and retiring tickets that have not started, for re-planning.
+"""Revising and retiring tickets, for re-planning.
+
+Once work on a ticket has started, only its spec references and a wider `touches` can change.
 
 Like `rules`, every function here edits the board, so the caller must hold
 `store.board_lock` and must have loaded `items` inside it.
@@ -8,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from contlib import items as board_items
-from contlib import rules, store
+from contlib import ready, rules, store
 from contlib.store import Item, Project, Refused
 
 
@@ -24,6 +26,10 @@ class Changes:
     specs: list[str] | None = None
     parent: str | None = None
 
+    def __post_init__(self) -> None:
+        if not board_items.split_log(self.body)[0].strip():  # only cont writes the log
+            self.body = ""
+
 
 # Option of `cont edit`, which the log names, to the header key it replaces.
 _KEYS = (
@@ -35,7 +41,9 @@ _KEYS = (
 def edit(project: Project, items: dict[str, Item], ticket_id: str, changes: Changes) -> None:
     """Replace the fields given, holding the result to the checks of `cont new`."""
     item = rules.ticket(items, ticket_id)
-    _require_not_started(item, "it cannot be edited")
+    started = not _is_not_started(item)
+    if started:
+        _require_open_to(item, changes)
     meta = dict(item.meta)
     for option, key in _KEYS:
         value = getattr(changes, option)
@@ -50,7 +58,10 @@ def edit(project: Project, items: dict[str, Item], ticket_id: str, changes: Chan
         meta.get("deps", []),
         meta.get("touches", []),
         refs,
+        new_deps=changes.deps or [],
     )
+    if started and changes.touches is not None:
+        _require_wider(items, item, meta["touches"])
     if changes.specs is not None:
         meta["spec_refs"] = [board_items.stamp(project, spec) for spec in changes.specs]
     else:  # not stamped again, so that a changed section still shows as stale
@@ -100,15 +111,50 @@ def drop(project: Project, items: dict[str, Item], ticket_id: str, reason: str) 
     store.save_item(project, item)
 
 
-def _require_not_started(item: Item, consequence: str) -> None:
-    rules.require_not_dropped(item)
+def _is_not_started(item: Item) -> bool:
     status = item.meta.get("status")
     if status == "blocked":
-        if item.meta.get("blocked_from") == "todo":
-            return
-        status = f"blocked from {item.meta.get('blocked_from')}"
-    if status != "todo":
-        raise Refused(f"{item.id} is {status}: work has started, so {consequence}")
+        status = item.meta.get("blocked_from")
+    return status == "todo"
+
+
+def _status_said(item: Item) -> str:
+    status = item.meta.get("status")
+    return f"blocked from {item.meta.get('blocked_from')}" if status == "blocked" else str(status)
+
+
+def _require_not_started(item: Item, consequence: str) -> None:
+    rules.require_not_dropped(item)
+    if not _is_not_started(item):
+        raise Refused(f"{item.id} is {_status_said(item)}: work has started, so {consequence}")
+
+
+def _require_open_to(item: Item, changes: Changes) -> None:
+    """Refuse a change that a started or finished ticket can no longer take."""
+    rules.require_not_dropped(item)
+    if item.meta.get("status") == "done":
+        raise Refused(f"{item.id} is done; it cannot be edited")
+    if changes != Changes(touches=changes.touches, specs=changes.specs):
+        raise Refused(
+            f"{item.id} is {_status_said(item)}: work has started, "
+            f"so only --spec and a wider --touches can change"
+        )
+
+
+def _require_wider(items: dict[str, Item], item: Item, touches: list[str]) -> None:
+    """Refuse a new `touches` that gives up a path, or takes one another ticket holds."""
+    old = item.meta.get("touches", [])
+    if touches == old:
+        return
+    lost = [path for path in old if not ready.covers(touches, path)]
+    if lost:
+        raise Refused(
+            f"{item.id} has started, so its touches can only grow; "
+            f"the new list leaves out {', '.join(lost)}"
+        )
+    holder = ready.holder_of(items, item, touches)
+    if holder:
+        raise Refused(f"the new touches of {item.id} overlap those of {holder}")
 
 
 def _require_no_cycle(items: dict[str, Item], item: Item, meta: dict) -> None:

@@ -12,7 +12,13 @@ from contlib.items import FINISHED, TICKET_KINDS, validate
 from contlib.store import Item, Project, Refused
 
 PHASES = ("setup", "specs", "breakdown", "build", "release", "done")
-_REDO_FROM_BUILD = ("specs", "breakdown")  # for a spec change or a re-plan
+# Phase gone back to, and the approvals that no longer stand. Milestone approvals are kept.
+_UNDONE_BY = {
+    "specs": ("specs", "board", "release"),
+    "breakdown": ("board", "release"),
+    "build": ("release",),
+    "release": (),
+}
 # Each gate and the phase it is approved in.
 _GATE_PHASES = {"specs": "specs", "board": "breakdown", "release": "release"}
 _MILESTONE_GATE = "milestone-"
@@ -31,7 +37,7 @@ def approve_gate(project: Project, items: dict[str, Item], name: str) -> None:
         )
     if name not in _GATE_PHASES:
         _require_finished_milestone(project, items, name[len(_MILESTONE_GATE):])
-    project.meta[_gate_key(name)] = date.today().isoformat()
+    project.meta[store.gate_key(name)] = date.today().isoformat()
     store.save_project_meta(project)
 
 
@@ -62,21 +68,24 @@ def approved_gates(project: Project) -> dict[str, str]:
 
 
 def set_phase(project: Project, items: dict[str, Item], to: str) -> None:
-    """Move the project on one phase, or from build back to specs or breakdown."""
+    """Move the project on one phase, or back to any earlier one but setup.
+
+    Only a move forward has conditions: going back is how a project is put right.
+    """
     if to not in PHASES:
         raise store.BadUsage(f"unknown phase: {to}; the phases are {', '.join(PHASES)}")
     now = project.meta.get("phase")
     onward = PHASES[PHASES.index(now) + 1:][:1] if now in PHASES else ()
-    allowed = [*onward, *(_REDO_FROM_BUILD if now == "build" else ())]
+    back = PHASES[1:PHASES.index(now)] if now in PHASES else ()
+    allowed = [*onward, *back]
     if to not in allowed:
         raise Refused(
             f"cannot go from {now} to {to}; allowed: {', '.join(allowed) or 'none'}"
         )
-    if PHASES.index(to) < PHASES.index(now):  # what was approved is about to change
-        redone = ("specs", "board") if to == "specs" else ("board",)
-        for name in redone:
-            project.meta.pop(_gate_key(name), None)
-    if to == "breakdown":
+    if to in back:  # what was approved is about to change
+        for name in _UNDONE_BY[to]:
+            project.meta.pop(store.gate_key(name), None)
+    elif to == "breakdown":
         _require_gates(project, ["specs"])
     elif to == "build":
         _require_buildable(project, items)
@@ -126,12 +135,8 @@ def _milestones(items: dict[str, Item]) -> list[str]:
     )
 
 
-def _gate_key(name: str) -> str:
-    return "gate_" + name.replace("-", "_")
-
-
 def _require_gates(project: Project, names: list[str]) -> None:
-    missing = [name for name in names if not project.meta.get(_gate_key(name))]
+    missing = [name for name in names if not project.meta.get(store.gate_key(name))]
     if missing:
         raise Refused(
             f"the owner has not approved: {', '.join(missing)} (`cont gate approve NAME`)"

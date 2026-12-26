@@ -16,6 +16,13 @@ def set_ticket(top: Path, tid: str, **values: object) -> None:
     path.write_text(frontmatter.dump(meta, body), encoding="utf-8")
 
 
+def set_initiative(top: Path, item_id: str, **values: object) -> None:
+    path = next((top / "docs/board/initiatives").glob(f"{item_id}*.md"))
+    meta, body = frontmatter.parse(path.read_text(encoding="utf-8"), str(path))
+    meta.update(values)
+    path.write_text(frontmatter.dump(meta, body), encoding="utf-8")
+
+
 def set_lanes(top: Path, integration: str | None = None, **limits: int) -> None:
     """Add lanes with these limits to the project's pack."""
     path = top / "docs/pack.json"
@@ -90,10 +97,11 @@ class ClaimStartTests(ReadyCase):
         self.assertIn(busy, message)
 
     def test_claim_refused_outside_the_current_milestone(self) -> None:
-        outside = self.ticket()
+        later = self.ticket()
+        set_initiative(self.top, "INI-001", milestone=True)
         milestone = self.ok("new", "initiative", "--title", "M", "--milestone").strip()
         self.ok("milestone", milestone)
-        self.assertIn(milestone, self.refused(outside))
+        self.assertIn(milestone, self.refused(later))
 
     def test_claim_accepts_a_ticket_that_next_leaves_for_later(self) -> None:
         ids = [self.ticket() for _ in range(5)]
@@ -280,6 +288,7 @@ class NextTests(ReadyCase):
         inside = self.ticket()
         set_ticket(self.top, inside, epic=epic)
         self.assertEqual(self.next(), [outside, inside])
+        set_initiative(self.top, "INI-001", milestone=True)  # one whose turn has not come
         self.ok("milestone", milestone)
         self.assertEqual(self.next(), [inside])
 

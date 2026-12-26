@@ -27,8 +27,8 @@ def run_checks(project: Project, item: Item, stage: str, cwd: Path, record: bool
 
     No lock is held while gates run, because they can take minutes; the caller must
     not hold it either. A recorded run needs a clean checkout, and takes the lock to
-    write its record. Log paths are relative to the root when recorded, and absolute
-    otherwise.
+    write its record, whose path is returned as `record`. Log paths are relative to the
+    root when recorded, and absolute otherwise.
     """
     needed = STAGES[stage]
     status = item.meta.get("status")
@@ -79,7 +79,7 @@ def run_checks(project: Project, item: Item, stage: str, cwd: Path, record: bool
     if record:
         if moved or changed:
             outcome.update(ok=False, error=f"{CHANGED}; {REMEDY}")
-        _write_record(project, item, outcome)
+        outcome["record"] = str(_write_record(project, item, outcome))
     elif dirty:
         outcome["warning"] = (
             f"a recorded check would be refused, uncommitted changes: {_first_few(dirty)}"
@@ -90,8 +90,8 @@ def run_checks(project: Project, item: Item, stage: str, cwd: Path, record: bool
     return outcome
 
 
-def _write_record(project: Project, item: Item, outcome: dict) -> None:
-    """Write the record, unless the ticket has moved on since `item` was read."""
+def _write_record(project: Project, item: Item, outcome: dict) -> Path:
+    """Write the record and return its path, unless the ticket has moved on since `item` was read."""
     with store.board_lock(project):
         now = store.load_items(project).get(item.id)
         read_at_start = (item.meta.get("status"), item.meta.get("review_round"))
@@ -99,6 +99,7 @@ def _write_record(project: Project, item: Item, outcome: dict) -> None:
             raise Refused(f"{item.id} moved on during the check; nothing recorded")
         path = _record_path(project, item.id, outcome["round"], outcome["stage"])
         store.write_atomic(path, json.dumps(outcome, indent=2) + "\n")
+    return path
 
 
 def load_check_record(project: Project, ticket_id: str, round_no: int, stage: str) -> dict | None:

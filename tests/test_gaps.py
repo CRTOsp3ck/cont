@@ -1,0 +1,313 @@
+"""The gaps found by walking the whole workflow (Task 8c), through the real command line."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from helpers import (
+    add_ticket, cont, frontmatter, make_project, make_repo, set_gates, set_project, set_status,
+)
+from test_ready import set_ticket
+from test_rules import FAILING, PASSING, RulesCase, ticket
+
+PLUGIN = Path(__file__).resolve().parent.parent
+ALL_GATES = ("gate_specs", "gate_board", "gate_release", "gate_milestone_INI_001")
+
+
+class GapCase(RulesCase):
+    def meta(self) -> dict:
+        path = self.top / "docs/project.md"
+        return frontmatter.parse(path.read_text(encoding="utf-8"), str(path))[0]
+
+    def spec_moves_on(self) -> None:
+        spec = self.top / "docs/specs/PRODUCT.md"
+        spec.write_text(spec.read_text() + "One more rule.\n")
+
+
+class BackwardPhaseTests(GapCase):
+    MOVES = {  # (from, to) to the approvals that are removed
+        ("breakdown", "specs"): ("gate_specs", "gate_board", "gate_release"),
+        ("build", "specs"): ("gate_specs", "gate_board", "gate_release"),
+        ("build", "breakdown"): ("gate_board", "gate_release"),
+        ("release", "specs"): ("gate_specs", "gate_board", "gate_release"),
+        ("release", "breakdown"): ("gate_board", "gate_release"),
+        ("release", "build"): ("gate_release",),
+        ("done", "specs"): ("gate_specs", "gate_board", "gate_release"),
+        ("done", "breakdown"): ("gate_board", "gate_release"),
+        ("done", "build"): ("gate_release",),
+        ("done", "release"): (),
+    }
+
+    def approve_all(self, phase: str) -> None:
+        set_project(self.top, phase=phase, **{key: "2026-01-01" for key in ALL_GATES})
+
+    def test_each_backward_move_removes_the_approvals_from_the_target_on(self) -> None:
+        for (now, to), removed in self.MOVES.items():
+            with self.subTest(now=now, to=to):
+                self.approve_all(now)
+                self.ok("phase", to)
+                meta = self.meta()
+                self.assertEqual(meta["phase"], to)
+                self.assertEqual({key for key in ALL_GATES if key not in meta}, set(removed))
+
+    def test_other_moves_are_refused(self) -> None:
+        phases = ("setup", "specs", "breakdown", "build", "release", "done")
+        for at, now in enumerate(phases):
+            for to in phases:
+                if (now, to) in self.MOVES or phases.index(to) == at + 1:
+                    continue
+                with self.subTest(now=now, to=to):
+                    self.approve_all(now)
+                    before = self.meta()
+                    self.refused("phase", to)
+                    self.assertEqual(self.meta(), before)
+
+    def test_a_late_bug_after_release_needs_the_release_approval_again(self) -> None:
+        set_status(self.top, self.tid, "done")
+        set_project(self.top, phase="release", gate_board="2026-01-01", gate_release="2026-01-01")
+        self.ok("phase", "build")
+        bug = add_ticket(self.top, kind="bug", title="Late")
+        self.verify(bug)
+        self.ok("merge", bug)
+        self.ok("phase", "release")
+        self.assertIn("release", self.refused("phase", "done"))
+        self.ok("gate", "approve", "release")
+        self.ok("phase", "done")
+
+
+class FinishedSpecRefTests(GapCase):
+    def test_finished_tickets_are_not_held_to_a_spec_that_moved_on(self) -> None:
+        open_one = add_ticket(self.top)
+        set_status(self.top, self.tid, "done")
+        set_project(self.top, phase="breakdown", gate_board="2026-01-01")
+        self.spec_moves_on()
+        output = cont(self.top, "validate").stdout
+        self.assertNotIn(self.tid, output)
+        self.assertIn(f"stale-spec-ref {open_one}", output)
+        self.assertIn(open_one, self.refused("phase", "build"))
+        set_status(self.top, open_one, "done")
+        spec = self.top / "docs/specs/PRODUCT.md"
+        self.assertEqual(self.ok("validate"), "")  # stale
+        spec.write_text("# Product\n")
+        self.assertEqual(self.ok("validate"), "")  # section gone
+        spec.unlink()
+        self.assertEqual(self.ok("validate"), "")  # file gone
+        self.ok("phase", "build")
+
+
+class StartedSpecTests(GapCase):
+    def test_restamp_works_on_a_started_ticket(self) -> None:
+        self.ok("claim", self.tid, "--builder", "b1")
+        old = ticket(self.top, self.tid)[0]["spec_refs"]
+        self.spec_moves_on()
+        self.ok("restamp", self.tid)
+        self.assertNotEqual(ticket(self.top, self.tid)[0]["spec_refs"], old)
+
+    def test_restamp_is_refused_on_a_finished_ticket(self) -> None:
+        self.spec_moves_on()
+        for status in ("done", "dropped"):
+            set_status(self.top, self.tid, status)
+            before = ticket(self.top, self.tid)
+            self.assertIn(status, self.refused("restamp", self.tid))
+            self.assertEqual(ticket(self.top, self.tid), before)
+
+    def test_edit_spec_on_a_started_ticket(self) -> None:
+        set_status(self.top, self.tid, "in_review")
+        self.spec_moves_on()
+        old = ticket(self.top, self.tid)[0]["spec_refs"]
+        self.ok("edit", self.tid, "--spec", "PRODUCT.md#feature-one")
+        meta, body = ticket(self.top, self.tid)
+        self.assertNotEqual(meta["spec_refs"], old)
+        self.assertEqual(meta["status"], "in_review")
+        self.assertIn("edited: spec", body)
+
+    def test_nothing_else_on_a_started_ticket(self) -> None:
+        set_status(self.top, self.tid, "in_review")
+        before = ticket(self.top, self.tid)
+        spec = ("--spec", "PRODUCT.md#feature-one")
+        for options in (
+            ("--title", "X"), ("--lane", "code"), ("--deps", ""), ("--parent", "EPC-001"),
+        ):
+            for extra in ((), spec, ("--touches", "src")):
+                self.assertIn("in_review", self.refused("edit", self.tid, *options, *extra))
+        for extra in ((), spec, ("--touches", "src")):
+            self.assertIn("in_review", self.refused("edit", self.tid, *extra, stdin="New text\n"))
+        self.assertEqual(ticket(self.top, self.tid), before)
+
+    def test_no_edit_on_a_done_ticket(self) -> None:
+        set_status(self.top, self.tid, "done")
+        for options in (("--spec", "PRODUCT.md#feature-one"), ("--touches", "src")):
+            self.assertIn("done", self.refused("edit", self.tid, *options))
+
+
+class WideningTouchesTests(GapCase):
+    def setUp(self) -> None:
+        super().setUp()
+        set_ticket(self.top, self.tid, touches=["src/a", "docs/x.md"])
+        self.ok("claim", self.tid, "--builder", "b1")
+
+    def touches(self) -> list:
+        return ticket(self.top, self.tid)[0]["touches"]
+
+    def test_the_list_may_grow(self) -> None:
+        self.ok("edit", self.tid, "--touches", "src,docs/x.md", "--spec", "PRODUCT.md#feature-one")
+        self.assertEqual(self.touches(), ["src", "docs/x.md"])
+        self.assertIn("edited: touches", ticket(self.top, self.tid)[1])
+
+    def test_it_may_not_shrink(self) -> None:
+        for paths, lost in (
+            ("src/a", "docs/x.md"), ("src/a/deeper,docs/x.md", "src/a"), ("", "src/a"),
+        ):
+            self.assertIn(lost, self.refused("edit", self.tid, "--touches", paths))
+        self.assertEqual(self.touches(), ["src/a", "docs/x.md"])
+
+    def test_it_may_not_reach_into_a_ticket_that_holds_its_paths(self) -> None:
+        other = add_ticket(self.top, touches="lib")
+        for status in ("in_progress", "in_review", "changes_requested", "integrating", "verified"):
+            set_status(self.top, other, status)
+            self.assertIn(other, self.refused("edit", self.tid, "--touches", "src/a,docs/x.md,lib"))
+        set_ticket(self.top, other, status="blocked", blocked_from="in_progress")
+        self.assertIn(other, self.refused("edit", self.tid, "--touches", "src/a,docs/x.md,lib/y"))
+        self.assertEqual(self.touches(), ["src/a", "docs/x.md"])
+
+    def test_it_may_reach_into_a_ticket_still_to_do_which_then_waits(self) -> None:
+        other = add_ticket(self.top, touches="lib")
+        self.ok("edit", self.tid, "--touches", "src/a,docs/x.md,lib")
+        self.assertIn(self.tid, self.refused("claim", other, "--builder", "b2"))
+
+
+class MilestoneStartTests(GapCase):
+    def under(self, title: str, *flags: str) -> tuple[str, str]:
+        initiative = self.ok("new", "initiative", "--title", title, *flags)
+        epic = self.ok("new", "epic", "--title", title, "--parent", initiative)
+        tid = self.ok(
+            "new", "bug", "--title", title, "--parent", epic, "--lane", "code", stdin="x",
+        )
+        return initiative, tid
+
+    def test_only_a_future_milestone_waits(self) -> None:
+        a, in_a = self.under("A", "--milestone")
+        b, in_b = self.under("B", "--milestone")
+        c, in_c = self.under("C", "--milestone")
+        _, in_d = self.under("D")
+        set_project(self.top, milestone=b, **{"gate_" + a.replace("INI-", "milestone_INI_"): "x"})
+        found = [entry["id"] for entry in json.loads(self.ok("next", "--json"))]
+        self.assertNotIn(in_c, found)
+        self.assertTrue({in_a, in_b, in_d} <= set(found), found)
+        for tid in (in_a, in_b, in_d):
+            self.ok("claim", tid, "--builder", "b1")
+        message = self.refused("claim", in_c, "--builder", "b1")
+        self.assertIn(c, message)
+        self.assertIn("neither the current milestone", message)
+
+        def complete() -> bool:
+            return json.loads(self.ok("status", "--json"))["milestone_complete"]
+
+        self.assertFalse(complete())
+        set_status(self.top, in_b, "done")
+        self.assertTrue(complete())  # the open tickets of A and D are not B's
+
+
+class CheckOutputTests(GapCase):
+    def test_recorded_check_says_where_the_record_and_failed_logs_are(self) -> None:
+        set_gates(self.top, "code", [*PASSING, *FAILING])
+        tree = self.submit()
+        result = cont(self.top, "check", self.tid, "--cwd", str(tree))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        passed, failed, record = result.stdout.splitlines()
+        reviews = self.top / "docs/reviews" / self.tid
+        self.assertNotIn("log=", passed)
+        self.assertEqual(failed.split(" log=", 1)[1], str(reviews / "logs/round-1-lane-no.log"))
+        self.assertEqual(record, f"record={reviews / 'round-1.lane.checks.json'}")
+        self.assertTrue(Path(record.split("=", 1)[1]).is_file())
+
+
+class DroppedTests(GapCase):
+    def drop(self, tid: str) -> None:
+        self.ok("drop", tid, "--reason", "not wanted")
+
+    def test_its_worktree_can_be_removed_but_not_made(self) -> None:
+        tree = Path(self.ok("worktree", self.tid))
+        self.drop(self.tid)
+        self.assertIn("is dropped", self.refused("worktree", self.tid))
+        self.ok("worktree", self.tid, "--remove")
+        self.assertFalse(tree.exists())
+        self.assertIn("is dropped", self.refused("worktree", self.tid))
+
+    def test_nothing_new_can_depend_on_it(self) -> None:
+        other = add_ticket(self.top)
+        self.drop(self.tid)
+        said = f"{self.tid} is dropped"
+        self.assertIn(said, self.refused(
+            "new", "bug", "--title", "B", "--parent", "EPC-001", "--lane", "code",
+            "--deps", self.tid,
+        ))
+        self.assertIn(said, self.refused("edit", other, "--deps", self.tid))
+
+    def test_a_body_that_is_only_a_log_is_no_body(self) -> None:
+        before = ticket(self.top, self.tid)
+        log = "\n## Log\n- 2026-01-01T00:00:00Z old line\n"
+        result = cont(self.top, "edit", self.tid, stdin=log)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(ticket(self.top, self.tid), before)
+        set_status(self.top, self.tid, "in_review")
+        self.ok("edit", self.tid, "--touches", "src", stdin=log)
+        self.assertNotIn("old line", ticket(self.top, self.tid)[1])
+
+    def test_worktree_is_not_stopped_by_an_unrelated_damaged_ticket(self) -> None:
+        other = add_ticket(self.top)
+        next((self.top / "docs/board/tickets").glob(f"{other}*.md")).write_text("damaged")
+        tree = Path(self.ok("worktree", self.tid))
+        self.ok("worktree", self.tid, "--remove")
+        self.assertFalse(tree.exists())
+
+
+class GuardHookTests(unittest.TestCase):
+    def run_hook(
+        self, plugin: Path, target: Path, env: dict | None = None
+    ) -> subprocess.CompletedProcess:
+        config = json.loads((PLUGIN / "hooks/hooks.json").read_text(encoding="utf-8"))
+        command = config["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        payload = json.dumps({"tool_input": {"file_path": str(target)}}, ensure_ascii=False)
+        return subprocess.run(
+            ["sh", "-c", command], input=payload.encode("utf-8"), capture_output=True,
+            env={**os.environ, **(env or {}), "CLAUDE_PLUGIN_ROOT": str(plugin)},
+        )
+
+    def folder(self) -> Path:
+        path = Path(tempfile.mkdtemp(prefix="cont test "))
+        self.addCleanup(shutil.rmtree, path, ignore_errors=True)
+        return path
+
+    def test_a_missing_guard_script_allows_the_edit(self) -> None:
+        result = self.run_hook(self.folder(), make_project() / "docs/board/x.md")
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read anything")
+    def test_an_unreadable_guard_script_allows_the_edit(self) -> None:
+        base = self.folder()
+        shutil.copytree(PLUGIN / "hooks", base / "hooks")
+        (base / "hooks/guard_board.py").chmod(0)
+        result = self.run_hook(base, make_project() / "docs/board/x.md")
+        self.assertEqual((result.returncode, result.stderr), (0, b""))
+
+    def test_the_real_plugin_still_denies(self) -> None:
+        result = self.run_hook(PLUGIN, make_project() / "docs/board/x.md")
+        self.assertEqual(result.returncode, 2, result.stderr)
+
+    def test_a_non_ascii_path_is_denied_under_a_latin_1_locale(self) -> None:
+        top = make_repo()
+        result = cont(top, "init", "--pack", "generic", "--root", "plän")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        env = {"LANG": "en_US.ISO8859-1", "LC_ALL": "en_US.ISO8859-1", "PYTHONUTF8": "0"}
+        result = self.run_hook(PLUGIN, top / "plän/board/x.md", env)
+        self.assertEqual(result.returncode, 2, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

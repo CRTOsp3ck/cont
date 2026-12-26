@@ -164,6 +164,11 @@ def board_lock(project: Project) -> Iterator[None]:
         yield  # closing the file releases the lock
 
 
+def gate_key(name: str) -> str:
+    """Return the key of project.md under which the gate's approval is kept."""
+    return "gate_" + name.replace("-", "_")
+
+
 def save_project_meta(project: Project) -> None:
     """Write `project.meta` back to project.md, keeping its body."""
     path = project.root / "project.md"
@@ -218,6 +223,14 @@ def load_items(project: Project) -> dict[str, Item]:
             msg = f"id {item.id} is already used by {first.path.name}"
             raise frontmatter.HeaderError(str(item.path), 1, msg)
     return by_id
+
+
+def load_ticket(project: Project, ticket_id: str) -> Item | None:
+    """Read one ticket by its file name, whatever state the other files are in."""
+    for path in sorted((project.board / KINDS["task"][0]).glob("*.md")):
+        if path.stem == ticket_id or path.name.startswith(f"{ticket_id}-"):
+            return _load_item(path)
+    return None
 
 
 def save_item(project: Project, item: Item) -> None:
