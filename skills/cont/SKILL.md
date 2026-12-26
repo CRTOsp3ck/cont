@@ -23,7 +23,9 @@ In this text, `cont` always means the full path `"${CLAUDE_PLUGIN_ROOT}/bin/cont
 
 ## Hard rules
 
-- Never edit anything under `<root>/board` or `<root>/reviews`. Use the script.
+- Never edit `<root>/project.md`, `.cont.json`, or anything under `<root>/board` or `<root>/reviews`. Use the script.
+- `max_parallel` and `run_limit` change only through `cont set`, and only when the owner asked for it in chat: `cont set max_parallel <N> </dev/null` or `cont set run_limit <N> </dev/null`.
+- The gates in `<root>/pack.json` change only in Setup, or later on the owner's yes.
 - Never push.
 - Never merge into the main branch by hand. Only `cont merge` does that.
 - Never delete a branch that holds unmerged work.
@@ -38,7 +40,7 @@ Run `cont status --json </dev/null`.
 - Exit 2 because this is not a git checkout, or because there is no cont project in it: do Setup.
 - Any other error: show it to the owner and stop.
 - Otherwise:
-  1. `<top>` must have `<main>` checked out. If it does not, run `git -C <top> switch <main>` if its tree is clean, and then read the status again, because the board on the other branch may differ. If its tree is not clean, ask the owner.
+  1. `<top>` must have `<main>` checked out. If it does not, ask the owner before you switch, even when its tree is clean: they may be on the other branch on purpose. If its tree is not clean, say so as well. On their yes, run `git -C <top> switch <main>`, and then read the status again, because the board on the other branch may differ.
   2. If an earlier session left changes in the board, commit them (see Committing).
   3. Mark the start of the run, as below.
   4. Run Prerequisites, then go to the section for `phase`.
@@ -62,7 +64,7 @@ git -C <top> check-ignore -q .cont/run-start || echo '*' > <top>/.cont/.gitignor
 echo <done> > <top>/.cont/run-start
 ```
 
-The number of tickets merged in this run is `done` now minus the number in that file.
+The number of tickets merged in this run is `done` now minus the number in that file. The count starts again each time `/cont` starts, so `/loop` defeats a `run_limit`: every start gets the whole limit again.
 
 ## Prerequisites
 
@@ -81,18 +83,27 @@ Then run it again, until it exits with 0.
 3. Get git ready:
    - No repository: `git init -b main`, then `git commit --allow-empty -m "chore: start the repository"`.
    - A repository with no commit yet: make the same empty commit.
-   - A repository with commits: `cont init` takes the branch that is checked out as the main branch. If that is not the owner's main branch, ask before going on.
+   - A repository with commits: `cont init` takes the branch that is checked out as the main branch. If that branch is not called `main`, ask the owner whether it is their main branch before going on. Never switch branches without their yes, even when the tree is clean.
 4. Run `cont init --pack <pack> </dev/null`. If it is refused because a path already exists, ask the owner for another folder name and add `--root <folder>`. That does not help when the path is `.cont.json` or `.cont`, which always sit at the top: show it to the owner and stop. Write the brief, as given, into `<root>/brief.md`. Then run Prerequisites.
 5. If `<root>/brief.md` holds only its heading, write the brief now. Then settle the gates:
    - If every lane under `gates` in `<root>/pack.json` has gates, there is nothing to do.
    - If the repository has code, look at its build files, scripts and CI, and propose gates for each empty lane. Each gate has `name`, `cmd` and `timeout` in seconds: `{"name": "tests", "cmd": "npm test", "timeout": 600}`. Run each command once in `<top>` to see that it works. Once the owner confirms, write them into `<root>/pack.json`.
    - If the project is empty, the gates cannot be known yet. Tell the owner they will be settled right after the specs are approved, and go on.
-6. Make sure `.gitignore` covers the build output the gates create. A recorded check refuses a checkout with untracked files.
+6. Make sure `.gitignore` covers the build output the gates create. A recorded check refuses a checkout with untracked files. Every ticket may add to `.gitignore`, so let git keep the lines of both sides when two of them do. This adds one line to `.gitattributes` and leaves the rest of the file alone:
+
+   ```
+   f=<top>/.gitattributes
+   if ! grep -qxF '.gitignore merge=union' "$f" 2>/dev/null; then
+     if [ -n "$(tail -c 1 "$f" 2>/dev/null)" ]; then echo >> "$f"; fi
+     echo '.gitignore merge=union' >> "$f"
+   fi
+   ```
+
 7. Commit what setup made:
 
    ```
-   git -C <top> add .cont.json <root>/project.md <root>/brief.md <root>/pack.json <root>/standards <root>/specs <root>/board <root>/reviews <root>/assets
-   git -C <top> commit -m "chore: set up cont" -- .cont.json <root>/project.md <root>/brief.md <root>/pack.json <root>/standards <root>/specs <root>/board <root>/reviews <root>/assets
+   git -C <top> add .cont.json <root>/project.md <root>/brief.md <root>/pack.json <root>/standards <root>/specs <root>/board <root>/reviews <root>/assets .gitattributes
+   git -C <top> commit -m "chore: set up cont" -- .cont.json <root>/project.md <root>/brief.md <root>/pack.json <root>/standards <root>/specs <root>/board <root>/reviews <root>/assets .gitattributes
    ```
 
    Check the branch first, as under Committing. Add `.gitignore` to both lists of paths if you changed it.
@@ -120,7 +131,7 @@ When the milestone is finished:
    - A tracked file: put it back with `git -C <top> restore -- <path>`, or it could stop a later `cont merge`. Never restore a path that is in the record: that change is the owner's.
 
    Then run every command under `gates` and `integration_gates` in `<root>/pack.json` once, and make a bug ticket for each one that fails. If this step made any bug ticket, from the install or from a gate, commit the board and go back to building.
-2. If `gates` in the status already has `milestone-<INI-ID>`, the owner has passed this milestone before: go to step 4 and leave out the approval. Otherwise tell the owner how to run or try the result, with the exact commands from the technical spec. List the decisions they have not seen (see Decisions in `cont:cont-specs`). Settle any open change request (`cont:cont-specs`, Change an approved spec). Then stop for the owner.
+2. If `gates` in the status already has `milestone-<INI-ID>`, the owner has passed this milestone before: go to step 4 and leave out the approval. Otherwise tell the owner how to run or try the result, with the exact commands from the technical spec. List the tickets added since the last gate, one line each (see below), and the decisions they have not seen (see Decisions in `cont:cont-specs`). Settle any open change request (`cont:cont-specs`, Change an approved spec). Then stop for the owner.
 3. Feedback becomes tickets under the epic concerned. An epic of the current milestone, or of one already passed, can take them; a ticket under a later milestone waits for that milestone. If no epic fits, make one with `cont new epic --title '...' --parent <INI-ID> </dev/null`. Use `cont new bug` for something that works wrongly and `cont new task` for something new:
 
    ```
@@ -144,12 +155,25 @@ When the milestone is finished:
 ## Release
 
 1. Work down the release checklist, on the main branch. It is the file named by `release` in `<root>/pack.json`, under `${CLAUDE_PLUGIN_ROOT}/packs/<pack>/`. Run each check and note its real result. Leave the lines marked **Owner** to the owner.
-2. If a line fails or needs a change to the project, such as a version number or a README, do step 3, unless the owner has said to accept it as it is. When nothing is left to fix, show the owner each one with its result, and stop for their sign-off.
+2. If a line fails or needs a change to the project, such as a version number or a README, do step 3, unless the owner has said to accept it as it is. When nothing is left to fix, show the owner each one with its result, list the tickets added since the last gate, one line each (see below), and stop for their sign-off.
 3. To change anything, go back. Milestone approvals stay, but the release must be approved afresh:
    - A fault or a small change: `cont phase build </dev/null`, make the tickets as in step 3 of the milestone gate, commit the board, and do Build again. It ends here once more.
    - More than a few tickets: re-plan with `cont:cont-breakdown`.
    - A change to what the product does: follow `cont:cont-specs`, Change an approved spec.
 4. On the owner's yes: `cont gate approve release </dev/null`, then `cont phase done </dev/null`, then commit the board. Publishing is the owner's to do.
+
+## Tickets added since the last gate
+
+Tickets are added while building: bugs that reviews turned up, work a spike proposed, gates that failed. The owner has not seen them, so the milestone gate and the release list them. Commit the board first. Then this prints the file of each one, counted from the commit that recorded the last approval:
+
+```
+last="$(git -C <top> log --format=%H -G'^gate_' -- <root>/project.md | while read -r c; do
+  if git -C <top> show --format= "$c" -- <root>/project.md | grep -q '^+gate_'; then echo "$c"; break; fi
+done)"
+git -C <top> diff --name-only --diff-filter=A "$last" HEAD -- <root>/board/tickets
+```
+
+Give each one a line: its id, its title, its status, and where it came from. If there are none, say so.
 
 ## Committing
 
@@ -175,7 +199,7 @@ Stop a run only when one of these holds:
 - It has reached an owner gate: the specs, the board, a milestone or the release.
 - Nothing is ready: every ticket left is blocked or waiting, and no agent is at work.
 - The whole run needs the owner's consent for an install or a spend, or a manual step only they can do, as in Prerequisites. When only one ticket needs it, that ticket is blocked and the run carries on (`cont:cont-ticket`, Installs).
-- `run_limit` in the header of `<root>/project.md` is above 0, and that many tickets have been merged in this run (see Start).
+- `run_limit` in the header of `<root>/project.md` is above 0, and that many tickets have been merged in this run (see Start). The count starts again each time `/cont` starts.
 - Background agents are being stopped by permission prompts. Say so, and name the commands that were refused. Do not change the settings.
 
 Between gates, do not stop to report progress or to ask whether to go on. Ending a turn to wait for background agents is not stopping: their reports wake you.
@@ -189,4 +213,5 @@ When you stop, print this, after anything the gate says to show the owner, and n
   2. **Blocked:** each other ticket, with its reason and what it needs from the owner
   3. **Held for a spec change:** each ticket whose reason starts `held:`, by the change request in the last `held:` line of its Log or, if it has none, in its reason. These need nothing themselves; say whether the change still waits for the owner's decision
 - the one thing you need from the owner first, if any
-- in the build phase: "If a turn ends early, `/loop /cont:cont` starts it again."
+- if the run stopped because of `run_limit`: "The run limit of <N> tickets is reached. The count starts again each time `/cont` starts, so do not restart it with `/loop` unless you mean to lift the limit."
+- otherwise, in the build phase: "If a turn ends early, `/loop /cont:cont` starts it again." If `run_limit` is above 0, add: "Each start gets the whole run limit again, so a loop defeats it."

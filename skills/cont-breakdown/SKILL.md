@@ -7,6 +7,8 @@ If you have not read the `cont:cont` skill in this session, invoke it first: its
 
 In this text, `cont` always means the full path `"${CLAUDE_PLUGIN_ROOT}/bin/cont"`, with the double quotes. `<root>` is `root`, `<top>` is `top` and `<pack>` is `pack` in `cont status --json`. `<main>` is `main` in `<top>/.cont.json`.
 
+If `active` in `cont status --json` is not empty, tickets are still under way from the build phase. In a new session the agents that had them are gone. Before anything else, go through Resume in `cont:cont-ticket` for those tickets, and act on their agents' reports as it says while you work here. No new ticket can start in this phase.
+
 In the `breakdown` phase, take the first line that fits:
 
 1. `gates` in `cont status --json` has `board`: the owner has approved. Go to the steps after their yes, from step 2.
@@ -16,6 +18,7 @@ In the `breakdown` phase, take the first line that fits:
 ## First plan
 
 1. Start one `cont:planner` agent with:
+   - the full path of the script, `${CLAUDE_PLUGIN_ROOT}/bin/cont`
    - the root folder, and the path of every file listed under `specs` in `<root>/pack.json`
    - the path of `<root>/pack.json`, with its lanes, their limits, and the milestones it suggests
    - the path of the ticket template, `${CLAUDE_PLUGIN_ROOT}/packs/<pack>/templates/ticket.md`
@@ -52,13 +55,12 @@ Use this after milestone feedback that is more than a few tickets, or after a sp
 2. If the phase is `build`, `release` or `done`, run `cont phase breakdown </dev/null`. This clears the approvals of the board and the release. No new ticket can start until the phase is `build` again. Tickets under way can carry on.
 3. Start a `cont:planner` agent with the inputs of First plan, and add: that this is a re-plan, what changed and why, and the paths of the feedback or change request. Name the current milestone. Work under it, or under one already passed, can start at once; work under a later one waits. The planner changes only tickets that have not started, held ones too: it uses `cont edit` to revise, `cont drop` to retire, `cont new` to add, and `cont restamp` where only the reference moved.
 4. Tickets under `NEEDS REWORK` have started, so the planner leaves them alone. Deal with each one as `cont:cont-specs` says under Clear stale references. If one is no longer wanted at all, ask the owner whether to abandon it, and on their yes follow Abandoning a ticket in `cont:cont-ticket`.
-5. Do steps 2 to 4 of First plan.
+5. Do steps 2 to 5 of First plan. The last one commits the board, so that nothing is left staged while you wait for the owner: staged board files make `cont merge` refuse.
 6. Show the owner only what changed, and stop for approval. To see it:
 
    ```
-   git -C <top> add <root>/board
-   git -C <top> diff --cached --find-renames "$(cat <top>/.cont/replan-base)" -- <root>/board
+   git -C <top> diff --find-renames "$(cat <top>/.cont/replan-base)" HEAD -- <root>/board
    ```
 
-   It covers everything since the re-plan began, whatever was committed meanwhile. Leave out what only shows tickets under way moving on. Give the tickets added, revised and dropped, one line each with the reason. Put any dependency kept from step 2 of First plan to them too, as its step 6 says. Send any comments to the planner, and go back to step 4.
+   It covers everything since the re-plan began, whatever was committed meanwhile. Leave out what only shows tickets under way moving on. Give the tickets added, revised and dropped, one line each with the reason. Give the tickets added since the last gate too, as `cont:cont` says, because later gates count from this one. Put any dependency kept from step 2 of First plan to them too, as its step 6 says. Send any comments to the planner, and go back to step 4.
 7. On the owner's yes, do the five steps above for an approved board.

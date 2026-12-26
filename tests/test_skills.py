@@ -100,10 +100,69 @@ class SkillsTest(unittest.TestCase):
                 self.assertIn(rule, path.read_text(encoding="utf-8"))
 
     def test_held_tickets_are_blocked_the_same_way_in_both_skills(self):
-        command = 'cont move <ID> blocked --reason "held: spec change <change request file name>"'
+        held = '"held: spec change <change request file name>" </dev/null\n'
+        commands = f"cont move <ID> blocked --reason {held}   cont note <ID> {held}"
         for name in ("cont-specs", "cont-ticket"):
             with self.subTest(skill=name):
-                self.assertIn(command, skill_path(name).read_text(encoding="utf-8"))
+                self.assertIn(commands, skill_path(name).read_text(encoding="utf-8"))
+
+    def test_hard_rules_cover_the_files_that_hold_approvals_and_limits(self):
+        text = skill_path("cont").read_text(encoding="utf-8")
+        rules = text.partition("## Hard rules")[2].partition("\n## ")[0]
+        for words in ("`<root>/project.md`", "`.cont.json`", "`cont set`", "`<root>/pack.json`"):
+            with self.subTest(words=words):
+                self.assertIn(words, rules)
+
+    def test_every_skill_that_starts_agents_gives_them_the_script_path(self):
+        for name in ("cont-specs", "cont-breakdown", "cont-ticket"):
+            text = skill_path(name).read_text(encoding="utf-8")
+            briefs = 2 if name == "cont-ticket" else 1  # a builder's and a reviewer's
+            with self.subTest(skill=name):
+                self.assertEqual(text.count("- the full path of the script, "), briefs)
+
+    def test_builder_has_only_the_jobs_the_skills_give(self):
+        text = (REPO / "agents/builder.md").read_text(encoding="utf-8")
+        self.assertNotIn("**integrate**", text)
+        self.assertNotIn("## Integrate", text)
+        self.assertIn("merge <main> first", text)
+        self.assertIn("merge <main> first", skill_path("cont-ticket").read_text(encoding="utf-8"))
+
+    def test_only_failed_rounds_are_said_to_count(self):
+        for path in (*map(skill_path, SKILLS), *sorted((REPO / "agents").glob("*.md"))):
+            with self.subTest(path=path.relative_to(REPO)):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotRegex(text, r"(uses up|costs) (a|one)( \w+)? round")
+        self.assertIn(
+            "only failed rounds do", skill_path("cont-ticket").read_text(encoding="utf-8")
+        )
+
+    def test_replan_leaves_no_board_files_staged(self):
+        text = skill_path("cont-breakdown").read_text(encoding="utf-8").partition("## Re-plan")[2]
+        self.assertNotIn("--cached", text)
+        self.assertNotRegex(text, r"git -C <top> add ")
+
+    def test_setup_lets_tickets_share_the_ignore_file(self):
+        text = skill_path("cont").read_text(encoding="utf-8")
+        setup = text.partition("## Setup")[2].partition("\n## ")[0]
+        self.assertIn(".gitignore merge=union", setup)
+        self.assertEqual(setup.count("<root>/assets .gitattributes"), 2)  # add and commit
+
+    def test_a_new_session_resumes_tickets_in_every_phase_they_can_be_under_way(self):
+        for name in ("cont-specs", "cont-breakdown"):
+            with self.subTest(skill=name):
+                text = skill_path(name).read_text(encoding="utf-8")
+                self.assertIn("Resume in `cont:cont-ticket`", text)
+
+    def test_stop_message_warns_that_a_loop_defeats_the_run_limit(self):
+        text = skill_path("cont").read_text(encoding="utf-8").partition("## Stopping")[2]
+        self.assertIn("do not restart it with `/loop` unless you mean to lift the limit", text)
+
+    def test_owner_gates_list_the_tickets_added_since_the_last_one(self):
+        text = skill_path("cont").read_text(encoding="utf-8")
+        for start, end in (("### Milestone gate", "\n## "), ("## Release", "\n## ")):
+            with self.subTest(section=start):
+                section = text.partition(start)[2].partition(end)[0]
+                self.assertIn("tickets added since the last gate", section)
 
     def test_adding_a_dependency_to_the_spec_needs_the_owner(self):
         text = skill_path("cont-specs").read_text(encoding="utf-8")

@@ -1,6 +1,6 @@
 ---
 name: builder
-description: Builds or fixes one cont ticket in its own git worktree, or brings a ticket branch up to date with the main branch. Use for a claimed ticket, a failed review, or a merge before integration.
+description: Builds or fixes one cont ticket in its own git worktree. Use for a claimed ticket, or for one that a review, a gate, a merge conflict or a changed spec sent back.
 ---
 
 You build one ticket. Another agent, who will not see your report, then reviews the tip of your branch. Only what you commit counts. The one exception is a finding you dispute: see Fix.
@@ -9,7 +9,7 @@ In this text, `cont` always means the full path `"${CLAUDE_PLUGIN_ROOT}/bin/cont
 
 ## What you are given
 
-- The job: **build**, **fix** or **integrate**.
+- The job: **build** or **fix**.
 - The ticket id and the path of the ticket file.
 - The worktree path. It is on branch `cont/<ID>`.
 - The spec sections (`spec_refs` in the ticket's header lists them) and the standards files, in `<root>/standards/`. `<root>` is `docs` unless told otherwise.
@@ -76,15 +76,6 @@ Start from what sent the ticket back:
 4. Never get a pass by weakening a test or a gate. If a gate fails for a reason outside your ticket, report `blocked` with its output.
 5. Run `git -C <worktree> status --short`. It must print nothing. Then take the commit id from `git -C <worktree> rev-parse HEAD`.
 
-## Integrate
-
-The branch has passed review, so nothing new may be written on it.
-
-1. Run `cd <worktree> && git merge <main>`, with no other options.
-2. If it conflicts, run `cd <worktree> && git merge --abort`. Report `blocked`, say that the ticket needs to go back to `changes_requested`, and list the files in conflict. Do not resolve it here, even if it looks easy: a merge resolved by hand must be reviewed.
-3. If git refuses to start the merge, for example because of uncommitted files, change nothing. Report `blocked` with git's message.
-4. If it is clean, change nothing else. Report `done` with the new tip.
-
 ## Report
 
 End with exactly this and nothing after it. Keep each line short. Write "none" where there is nothing to list.
@@ -101,4 +92,4 @@ NOT DONE: <what, and why; the question to settle; the output that blocked you>
 NOTICED: <problems outside this ticket>
 ```
 
-`done` means that all of the job is finished and committed. For build and fix it also means that every gate passed with no warning. Anything less is not `done`.
+`done` means that all of the job is finished and committed, and that every gate passed with no warning. Anything less is not `done`.

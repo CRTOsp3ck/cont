@@ -22,6 +22,7 @@ In this text, `cont` always means the full path `"${CLAUDE_PLUGIN_ROOT}/bin/cont
 
 Give a builder:
 
+- the full path of the script, `${CLAUDE_PLUGIN_ROOT}/bin/cont`
 - the job: build, or fix
 - the ticket id and the path of the ticket file
 - the worktree path and the name of the main branch
@@ -32,6 +33,7 @@ Give a builder:
 
 Give a reviewer:
 
+- the full path of the script, `${CLAUDE_PLUGIN_ROOT}/bin/cont`
 - the ticket id, the path of the ticket file, and the round
 - the worktree path and the name of the main branch
 - the spec files and headings in `spec_refs`, and the folder `<root>/standards/`
@@ -47,7 +49,7 @@ The install rule, word for word: "Install project dependencies only from the pro
 
 ## Resume
 
-When you start, look at `active` in `cont status --json`. If you have no agent of your own running for a ticket there, its claim is stale: agents from an earlier session are gone. Run `cont worktree <ID> </dev/null` for its path. Read `git -C <worktree> log --oneline <main>..HEAD`, the ticket's Log and its latest review. Then, by status:
+When you start, look at `active` in `cont status --json`. Before you call a claim stale, list the agents running in this session; do not go by memory. If the ticket's builder or reviewer, by the names under Agents, is still running, the claim is not stale: leave the ticket to it. If neither is, the claim is stale: agents from an earlier session are gone. Run `cont worktree <ID> </dev/null` for its path. Read `git -C <worktree> log --oneline <main>..HEAD`, the ticket's Log and its latest review. Then, by status:
 
 | Status | What to do |
 |---|---|
@@ -89,7 +91,7 @@ git -C <worktree> merge --ff-only <main>
 cont claim <ID> --builder builder-<ID> </dev/null
 ```
 
-The second command matters only when the branch was made earlier; it brings it up to date. If the claim is refused, the ticket cannot start now: run `cont worktree <ID> --remove </dev/null` and skip it. Otherwise start its builder.
+The second command matters only when the branch was made earlier; it brings it up to date. If `cont worktree` fails because of git (the message says `git worktree ... failed`, or the exit code is not 1), another agent may have been changing worktrees at the same moment: run it once more. If it fails again, the ticket cannot start now: skip it. If the claim is refused, the ticket cannot start now: run `cont worktree <ID> --remove </dev/null` and skip it. Otherwise start its builder.
 
 ### 2. The builder reports
 
@@ -98,7 +100,7 @@ The second command matters only when the branch was made earlier; it brings it u
   2. `cont move <ID> in_review </dev/null`
   3. Start a fresh reviewer.
 
-  Any move to `in_review` in this skill can be refused because the review rounds are used up. Then run `cont move <ID> blocked --reason "$text" </dev/null` with the text `review rounds used: <open findings>`, and carry on with other tickets.
+  Any move to `in_review` in this skill can be refused because the failed review rounds have reached the limit. A round that passed and was opened again later does not count. Then run `cont move <ID> blocked --reason "$text" </dev/null` with the text `review rounds used: <open findings>`, and carry on with other tickets.
 - `STATUS: needs-spec-decision`: see Spec conflicts.
 - `STATUS: blocked`:
   - It needs a path outside its `touches`: see Another path.
@@ -122,7 +124,7 @@ Run `cont move <ID> integrating </dev/null`. Minor findings do not hold a pass b
 
 - Refused because the integration lane is full: leave it in `in_review` and try again after the next status change.
 - Refused because it needs a passing lane check, or the check is not of the tip: run `cont check <ID> --cwd <worktree> </dev/null` yourself. If it passes, make the move again. If gates fail, make the two moves of step 3 and give the builder the `log=` paths it printed. If it is refused because of uncommitted changes, have the builder commit or ignore those files; the code has then changed after the review, which is the next case.
-- Refused because the code changed after the review: make the two moves of step 3, then `cont move <ID> in_review </dev/null`, and start a fresh reviewer for the new round. The builder has nothing to do. This uses up a round, so the move can be refused, as in step 2.
+- Refused because the code changed after the review: make the two moves of step 3, then `cont move <ID> in_review </dev/null`, and start a fresh reviewer for the new round. The builder has nothing to do. This means another review, but it does not count towards the round limit: only failed rounds do.
 - Refused because the spec references changed after the review: the pass no longer counts. Make the two moves of step 3, and give the ticket to the same builder as a fix, with the words "the spec changed" and the headings that changed. It goes through review again.
 
 ### 5. Integrate
@@ -157,16 +159,17 @@ cont move <ID> changes_requested --reason "$text" </dev/null
 cont move <ID> in_progress </dev/null
 ```
 
-Then give it to the same builder as a fix. It goes through review again, in a new round.
+Then give it to the same builder as a fix. It goes through review again, in a new round. That does not count towards the round limit: only failed rounds do.
 
 ### 6. Merge
 
-Commit the board first. Then run `cont merge <ID> </dev/null`. This is the only way to `done`.
+Commit the board first. Changes under `<root>/board`, `<root>/reviews` and `<root>/project.md`, staged or not, are the kit's own: commit them, and never treat them as the owner's files. Then run `cont merge <ID> </dev/null`. This is the only way to `done`.
 
 - Success: run `cont worktree <ID> --remove </dev/null` and commit the board. If the removal is refused, leave the worktree and carry on. Keep the branch.
 - Refused because `<main>` moved: `cont move <ID> integrating </dev/null`, then step 5 again.
 - Refused because the branch changed after verification, or because the spec references changed after the review: send it back, as in step 5.
-- Refused because `<top>` is not on `<main>`, a merge is in progress there, or git would overwrite changes: these are the owner's files. Do not stash or discard them. Tell the owner, and stop if nothing else can go on.
+- Refused because git would overwrite changes: look at `git -C <top> status --short`. If it lists any of the kit's own files, commit the board and run the merge again. If it is refused again, the changes are the owner's: do as in the next line.
+- Refused because `<top>` is not on `<main>`, a merge is in progress there, or git would overwrite the owner's changes: these are the owner's files. Do not stash or discard them. Tell the owner, and stop if nothing else can go on.
 
 If the ticket was a spike, read its findings file under `<root>/specs/decisions/`, now on the main branch, and create the tickets it proposes with `cont new`, under the epics concerned. If they change what was planned, re-plan with `cont:cont-breakdown` instead.
 
@@ -185,6 +188,7 @@ After every report and every status change, go back to step 1 and start whatever
 
    ```
    cont move <ID> blocked --reason "held: spec change <change request file name>" </dev/null
+   cont note <ID> "held: spec change <change request file name>" </dev/null
    ```
 
    A ticket references a section if its `spec_refs` name that heading, or one that the section sits under. Hold a new ticket in the same way if it references one.
@@ -223,7 +227,7 @@ Look at every blocked ticket when you start, and again before you stop because n
 - **It starts with `held:`:** in the `build` phase, look at the change request it waits for: the one in the last `held:` line of its Log or, if it has none, in its reason. If that is no longer `Status: open`, an earlier session stopped before it released the ticket: do Release held tickets in `cont:cont-specs`. Otherwise leave it.
 - **It starts with `needs owner:`:** leave it until the owner has said yes or no. See Installs.
 - **It waits for a path another ticket holds:** see Another path.
-- **Its review rounds are used up:** only the owner can grant more. Tell them the open findings at the next stop. On their yes to that ticket, run `cont unblock <ID> --rounds <N> </dev/null`. If the builder has already fixed the last findings, go to step 2 and submit it.
+- **Its failed review rounds have reached the limit:** only the owner can grant more. Tell them the open findings at the next stop. On their yes to that ticket, run `cont unblock <ID> --rounds <N> </dev/null`. If the builder has already fixed the last findings, go to step 2 and submit it.
 - **Anything else** is for the owner, at the next stop.
 
 A ticket that is `todo` and no longer wanted is retired with `cont drop <ID> --reason "$text" </dev/null`, which makes it `dropped`.
