@@ -32,23 +32,23 @@ Two steps are optional and yours to take. You can install the plugin from this f
 | `release` | Work through the release checklist. You sign it off. |
 | `done` | Finished. New work goes back to an earlier phase. |
 
-You have three gates that come once each: **specs**, **board** and **release**. There is also one for every milestone. You are also asked before anything is installed outside the project, before any dependency that the approved technical spec does not name is added (even inside the project), and before money is spent.
+You have three gates: **specs**, **board** and **release**. There is also one for every milestone. The first three come again after a move back to an earlier phase: going back to `specs` asks for all three again, to `breakdown` for the board and the release, and to `build` for the release. Milestone approvals stay. You are also asked before anything is installed outside the project, before any dependency that the approved technical spec does not name is added (even inside the project), and before money is spent.
 
 ## A run
 
-The session you type in runs the project. For each ticket that is ready, it makes a branch and a worktree, and starts a builder agent. A fresh reviewer agent, never the builder, then runs the gates and reads the change. A failed review goes back to the builder, for at most three rounds. A passed ticket is brought up to date with the main branch, checked again and merged. Tickets that do not touch the same paths run side by side, three at once by default.
+The session you type in runs the project. For each ticket that is ready, it makes a branch and a worktree, and starts a builder agent. A fresh reviewer agent, never the builder, then runs the gates and reads the change. A failed review goes back to the builder. After three failed rounds the ticket is blocked until you grant more. A round that passed and was opened again later, for example because of a conflict with the main branch, means another review but does not count. A passed ticket is brought up to date with the main branch, checked again and merged. Tickets that do not touch the same paths run side by side, three at once by default.
 
 A run stops when:
 
 - it reaches one of your gates;
 - nothing is ready: every ticket left is blocked or waiting, and no agent is at work;
 - it needs your consent for an install or a spend, or a step only you can do;
-- it reaches `run_limit` merged tickets (set in `docs/project.md`; 0, the default, is no limit);
+- it reaches `run_limit` merged tickets (set with `cont set run_limit N`; 0, the default, is no limit);
 - background agents are being stopped by permission prompts.
 
 It then tells you where the project stands and what it needs from you. It commits and merges in your local repository without asking each time. It never pushes.
 
-For long runs, `/loop /cont:cont` starts the run again if a turn ends early. Keep the machine awake (on a Mac, `caffeinate -i`).
+For long runs, `/loop /cont:cont` starts the run again if a turn ends early. Do not use it with a `run_limit`: see Limits. Keep the machine awake (on a Mac, `caffeinate -i`).
 
 ## Life of a ticket
 
@@ -75,7 +75,7 @@ The skills call the script for you. It is in the plugin folder, not in your proj
 | `cont worktree ID [--remove]` | Make or find the ticket's worktree and print its path, or remove it. |
 | `cont claim ID --builder NAME` | Give a ticket to a builder. |
 | `cont move ID STATUS [--reason TEXT]` | Change a ticket's status, if the rules allow. |
-| `cont unblock ID [--rounds N]` | Put a blocked ticket back. `--rounds` grants more review rounds. |
+| `cont unblock ID [--rounds N]` | Put a blocked ticket back. `--rounds` raises the limit on failed review rounds by N. |
 | `cont note ID TEXT` | Add a line to the ticket's log. |
 | `cont review ID --verdict pass\|fail --reviewer NAME --commit SHA` | Record a review. The findings come on stdin. |
 | `cont check ID [--stage lane\|integration] [--cwd DIR] [--no-record]` | Run the gates. `--no-record` tries them without keeping the result. |
@@ -85,6 +85,7 @@ The skills call the script for you. It is in the plugin folder, not in your proj
 | `cont gate approve NAME` | Record your approval: `specs`, `board`, `release` or `milestone-INI-001`. |
 | `cont phase [NAME]` | Show the phase, or move to one. |
 | `cont milestone INI-ID` | Set the current milestone. |
+| `cont set KEY VALUE` | Set `max_parallel` (1 or more) or `run_limit` (0 or more; 0 is no limit). |
 
 `--deps`, `--touches` and `--spec` can be given more than once. Exit codes: 0 success, 1 refused by a rule or a failed check (the message starts `refused:`), 2 bad usage or an unreadable file.
 
@@ -108,11 +109,11 @@ docs/                 the root folder
     round-1.md                       the review of round 1
     round-1.lane.checks.json         gate results at review
     round-1.integration.checks.json  gate results after merging main
-    logs/                            gate output
+    logs/                            gate output; ignored by git
   assets/manifest.md  where each asset came from, and its licence
 ```
 
-`max_parallel` (default 3) and `run_limit` are in the header of `project.md`.
+`max_parallel` (default 3) and `run_limit` (default 0) are in the header of `project.md`. Change them with `cont set`.
 
 ## Adding a pack
 
@@ -143,14 +144,17 @@ All these keys are needed in `pack.json`:
 | `review_checklist` | Path of the checklist. |
 | `release` | Path of the release checklist. |
 
-A gate is `{"name": "tests", "cmd": "npm test", "timeout": 600}`, with the time limit in seconds. It passes when the command exits with 0. The script runs gates itself; an agent saying they passed does not count. A lane with no gates cannot send a ticket to review, so a pack may leave them empty and let each project fill them in, as `generic` does.
+A gate is `{"name": "tests", "cmd": "npm test", "timeout": 600}`, with the time limit in seconds. A blank `cmd`, or a blank `check` in a prerequisite, is refused. It passes when the command exits with 0. The script runs gates itself; an agent saying they passed does not count. A lane with no gates cannot send a ticket to review, so a pack may leave them empty and let each project fill them in, as `generic` does.
 
 `doctor` only checks prerequisites whose `group` is listed under `groups` in `project.md` (`base` at first).
 
 ## Limits
 
 - The kit does not prevent tampering. It stops drift and skipped steps by well-meaning agents, not an agent set on getting round it.
-- A hook blocks Claude Code's file editing tools on the board and reviews folders. Shell commands can still write there.
+- A hook blocks Claude Code's file editing tools on the board and reviews folders and on `project.md`. Shell commands can still write there.
+- A milestone approval stays when tickets are added to that milestone later. A later gate always follows, the next milestone or the release, and lists them.
+- `run_limit` starts again each time `/cont` starts, so `/loop` defeats it.
+- A git commit hook or a signing prompt that waits for input stalls every `cont` call. Use a setup where merges need no prompt.
 - Nothing is pushed. Publishing is yours to do.
 - Run one orchestrating session per project.
 

@@ -312,7 +312,7 @@ Changes made while the core kit was built. The sections above are left as they w
 
 - **Original (sections 9, 11 step 6 and 12):** `integrating` was used only when the pack named an integration lane; otherwise a ticket went from `in_review` straight to `verified`.
 - **Now:** every ticket in every pack goes `in_review` → `integrating` → `verified`. In `integrating`, main is merged into the ticket's branch if main has moved in code, and `cont check ID --stage integration` runs on the tip. If the pack's `integration_gates` is empty, the lane's gates run again. To reach `verified`: that check passed on the tip; the tip contains main; the reviewed commit is in its history; there are no commits other than merges beyond the reviewed one and main; and every merge is a clean one, with no conflict resolved by hand. "Contains main" leaves out differences under `board/`, `reviews/` and `project.md`, which the script writes on main all the time.
-- **Why:** one merge model serves every pack. A conflict resolved by hand then costs a review round, as intended.
+- **Why:** one merge model serves every pack. A conflict resolved by hand then goes through review again, as intended (18.16 says how such rounds are counted).
 
 ### 18.2 `cont merge` is the only way to `done`
 
@@ -330,7 +330,7 @@ Changes made while the core kit was built. The sections above are left as they w
   - `changes_requested` → `in_progress` → `in_review` starts the next round.
   - Any status except `done` and `dropped` can go to `blocked` with `--reason`; `unblock` puts it back.
 - **Now, for phases:** breakdown may go back to specs; build to specs or breakdown; release to specs, breakdown or build; done to any earlier phase from specs on. A backward move has no conditions of its own. It removes the approvals from the target phase onwards: going to specs removes specs, board and release; to breakdown, board and release; to build, release. Milestone approvals stay.
-- **Why:** each of these was a dead end. Going back only adds checks, and the owner approves changed specs and a changed board again. A stale pass costs one more round because unreviewed code or text was added.
+- **Why:** each of these was a dead end. Going back only adds checks, and the owner approves changed specs and a changed board again. A stale pass means one more review, because unreviewed code or text was added (18.16).
 
 ### 18.4 `unblock --rounds`
 
@@ -395,7 +395,7 @@ Changes made while the core kit was built. The sections above are left as they w
 ### 18.13 Installs
 
 - **Original (sections 4, 10 and 14):** installs needed the owner's yes, and a run stopped when it needed one.
-- **Now:** the owner's approval of the technical spec is the yes for the project dependencies it names, installed from the project's own manifest or lock file and only inside the project. Anything else (system-wide, global, or not named there) needs a separate yes. It blocks only the ticket that needs it; the run carries on and lists the need when it next stops. Before a milestone gate, the named dependencies are also installed in the main checkout.
+- **Now:** the owner's approval of the technical spec is the yes for the project dependencies it names, installed from the project's own manifest or lock file and only inside the project. Anything else (system-wide, global, or not named there) needs a separate yes. When only one ticket needs it, only that ticket is blocked (a missing prerequisite found by doctor still stops the run). The run then carries on and lists the need when it next stops. Before a milestone gate, the named dependencies are also installed in the main checkout.
 - **Why:** runs are meant to last for hours, so one ticket must not halt the rest, and ordinary dependency installs must not stop every run.
 
 ### 18.14 Smaller changes
@@ -413,3 +413,41 @@ Changes made while the core kit was built. The sections above are left as they w
 - **Section 12** says a project overrides pack values in `docs/project.md`. The script reads the project's own `<root>/pack.json`, so that is the file to change. `project.md` holds project settings such as `max_parallel`, `run_limit` and `groups`.
 - **Section 9** says `status` lists stale claims. It lists `active` tickets, with builder and claim time. The skill works out which claims are stale at the start of a session.
 - **Section 5** says setup offers to install the `/cont` shim. It does not. Installing it is an optional step by hand, described in the README.
+- **Section 8** shows only the root folder. Three things were added to that layout: `.cont.json` at the top of the project (where the root folder is, and the main branch), `.cont/` beside it (worktrees and run notes, ignored by git), and `<root>/pack.json` (the project's own copy of the pack's settings).
+- **Section 11 step 1** says claiming creates the branch. `cont worktree ID` replaced that: it makes the branch `cont/<ID>` and its worktree, and `cont claim` only records the builder.
+
+### 18.16 Only failed rounds count towards the round limit
+
+- **Original (section 9, and 18.4):** a ticket had at most three review rounds, and every return to `in_review` used one.
+- **Now:** only a round that ended without a pass review counts: one with a fail review, or one sent back on a failed lane check with no review. A round whose review was a pass, and that was opened again later, does not count, whatever the cause: a conflict with main, a later commit, a spec restamp, an integration failure, or a reason given from `integrating` or `verified`. `review_round` still counts every round, because it names the files. `unblock --rounds` still raises the limit.
+- **Why:** the limit is there to stop a builder and a reviewer going back and forth for ever. Counting other causes would block tickets for the owner through no fault in their code, and the owner asked for long runs unattended. The price is that a ticket can have more reviews before the owner hears of it.
+
+### 18.17 `project.md` is guarded, and `cont set`
+
+- **Original (section 9, and 18.9):** the hook covered the board and reviews folders. Nothing protected `project.md`, and its limits were changed by editing it.
+- **Now:** the hook also denies edits of `<root>/project.md`. `cont set max_parallel N` (1 or more) and `cont set run_limit N` (0 or more; 0 is no limit) change those two values and nothing else. The skills forbid editing `project.md` and `.cont.json`, and use `cont set` only when the owner asked in chat.
+- **Why:** `project.md` records the phase and the owner's approvals. One edit could have passed a gate with no check at all.
+
+### 18.18 Gate logs stay out of git
+
+- **Original (section 8):** nothing was said about gate logs, and every board commit took them in.
+- **Now:** `init` writes `<root>/reviews/.gitignore` with `logs/` and `*.tmp`, and the board's ignore file has `*.tmp` too. A recorded `cont check` writes the reviews file if it is missing, for projects set up earlier. Reviews and check records are still committed.
+- **Why:** logs can be large, they matter only for the round in hand, and they could not be taken out of the main branch later without rewriting its history.
+
+### 18.19 `validate` reports a ticket with no `touches`
+
+- **Original (section 9):** `validate` did not look at `touches`.
+- **Now:** a ticket that is not `done` or `dropped` and has an empty `touches` gives the finding `no-touches`, so `cont phase build` is refused. `cont new` still accepts it.
+- **Why:** `touches` is the only thing that keeps two builders off the same file. A ticket that truly touches nothing needs a path to stand in.
+
+### 18.20 Blank commands are refused
+
+- **Original (section 12):** any text was accepted as a gate's `cmd` or a prerequisite's `check`.
+- **Now:** one that is blank makes the pack unreadable: every command that loads it exits with 2 and names the file and the gate.
+- **Why:** a blank command exits with 0, so a gate that ran nothing was recorded as a pass.
+
+### 18.21 The git version is checked
+
+- **Original (section 12.1):** the generic pack's prerequisite only checked that git runs.
+- **Now:** it needs git 2.38 or later, and its `manual` text says so.
+- **Why:** integration uses `git merge-tree --write-tree`, which came with 2.38. An older git was found out only in the middle of integrating a ticket.
