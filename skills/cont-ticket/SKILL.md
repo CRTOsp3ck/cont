@@ -91,7 +91,7 @@ git -C <worktree> merge --ff-only <main>
 cont claim <ID> --builder builder-<ID> </dev/null
 ```
 
-The second command matters only when the branch was made earlier; it brings it up to date. If `cont worktree` fails because of git (the message says `git worktree ... failed`, or the exit code is not 1), another agent may have been changing worktrees at the same moment: run it once more. If it fails again, the ticket cannot start now: skip it. If the claim is refused, the ticket cannot start now: run `cont worktree <ID> --remove </dev/null` and skip it. Otherwise start its builder.
+The second command matters only when the branch was made earlier; it brings it up to date. If `cont worktree` fails because of git (the message says `git worktree ... failed`, or the exit code is not 1), another agent may have been changing worktrees at the same moment: run it once more. If it fails again, block the ticket, so that the owner sees it at the next stop and `cont next` stops offering it. Run `cont move <ID> blocked --reason "$text" </dev/null` with the text `worktree failed: <the message in one line>`, and go on with the other tickets. If `cont worktree` is refused for any other reason, such as a leftover folder in the way or a worktree on another branch, block the ticket in the same way at once: a second run would not help. Only a ticket that the message calls dropped or unknown needs no block: skip it. If the claim is refused, the ticket cannot start now: run `cont worktree <ID> --remove </dev/null` and skip it. Otherwise start its builder.
 
 ### 2. The builder reports
 
@@ -100,14 +100,14 @@ The second command matters only when the branch was made earlier; it brings it u
   2. `cont move <ID> in_review </dev/null`
   3. Start a fresh reviewer.
 
-  Any move to `in_review` in this skill can be refused because the failed review rounds have reached the limit. A round that passed and was opened again later does not count. Then run `cont move <ID> blocked --reason "$text" </dev/null` with the text `review rounds used: <open findings>`, and carry on with other tickets.
+  Any move to `in_review` in this skill can be refused because the failed rounds have reached the limit. A round counts if it had a failed review, a failed lane check or a failed integration check; for a check, its latest run in the round decides. A round that was opened again only because of a conflict with `<main>`, a commit made after the review or a change of spec references does not count. Then run `cont move <ID> blocked --reason "$text" </dev/null` with the text `review rounds used: <open findings, or the gates that failed>`, and carry on with other tickets.
 - `STATUS: needs-spec-decision`: see Spec conflicts.
 - `STATUS: blocked`:
   - It needs a path outside its `touches`: see Another path.
   - It needs an install: see Installs.
   - Anything else: `cont move <ID> blocked --reason "$text" </dev/null`, with the reason it gives.
 
-Keep what is under `NOTICED`. If it is a real fault, make a bug ticket for it under the epic concerned.
+Keep what is under `NOTICED`. If it is a real fault, make a bug ticket for it under the epic concerned with `cont new bug`, as in step 3 of the milestone gate in `cont:cont`. Always give `--touches`: the paths the fix will change or, when you are not sure, the paths of the ticket where the problem was noticed. `touches` is what keeps two builders off the same file, and `cont validate` only checks for it on the way into `build`.
 
 ### 3. The reviewer reports `VERDICT: fail`
 
@@ -159,7 +159,7 @@ cont move <ID> changes_requested --reason "$text" </dev/null
 cont move <ID> in_progress </dev/null
 ```
 
-Then give it to the same builder as a fix. It goes through review again, in a new round. That does not count towards the round limit: only failed rounds do.
+Then give it to the same builder as a fix. It goes through review again, in a new round. The round that ended here counts towards the round limit if its integration check failed. One sent back only because of a conflict, a late commit or a change of spec references does not: only failed rounds do.
 
 ### 6. Merge
 
@@ -171,7 +171,7 @@ Commit the board first. Changes under `<root>/board`, `<root>/reviews` and `<roo
 - Refused because git would overwrite changes: look at `git -C <top> status --short`. If it lists any of the kit's own files, commit the board and run the merge again. If it is refused again, the changes are the owner's: do as in the next line.
 - Refused because `<top>` is not on `<main>`, a merge is in progress there, or git would overwrite the owner's changes: these are the owner's files. Do not stash or discard them. Tell the owner, and stop if nothing else can go on.
 
-If the ticket was a spike, read its findings file under `<root>/specs/decisions/`, now on the main branch, and create the tickets it proposes with `cont new`, under the epics concerned. If they change what was planned, re-plan with `cont:cont-breakdown` instead.
+If the ticket was a spike, read its findings file under `<root>/specs/decisions/`, now on the main branch, and create the tickets it proposes with `cont new`, under the epics concerned. Give each one `--touches`, for the reason in step 2: the paths its work will change or, when you are not sure, the paths the findings name. If they change what was planned, re-plan with `cont:cont-breakdown` instead.
 
 ### 7. Go round again
 
@@ -227,7 +227,8 @@ Look at every blocked ticket when you start, and again before you stop because n
 - **It starts with `held:`:** in the `build` phase, look at the change request it waits for: the one in the last `held:` line of its Log or, if it has none, in its reason. If that is no longer `Status: open`, an earlier session stopped before it released the ticket: do Release held tickets in `cont:cont-specs`. Otherwise leave it.
 - **It starts with `needs owner:`:** leave it until the owner has said yes or no. See Installs.
 - **It waits for a path another ticket holds:** see Another path.
-- **Its failed review rounds have reached the limit:** only the owner can grant more. Tell them the open findings at the next stop. On their yes to that ticket, run `cont unblock <ID> --rounds <N> </dev/null`. If the builder has already fixed the last findings, go to step 2 and submit it.
+- **Its failed rounds have reached the limit:** only the owner can grant more. Tell them the open findings, or the gates that keep failing, at the next stop. On their yes to that ticket, run `cont unblock <ID> --rounds <N> </dev/null`. If the builder has already fixed the last findings, go to step 2 and submit it.
+- **It starts with `worktree failed:`:** tell the owner the message at the next stop. Once the cause is gone, unblock it.
 - **Anything else** is for the owner, at the next stop.
 
 A ticket that is `todo` and no longer wanted is retired with `cont drop <ID> --reason "$text" </dev/null`, which makes it `dropped`.

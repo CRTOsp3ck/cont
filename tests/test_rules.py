@@ -335,7 +335,7 @@ class MoveTests(RulesCase):
 
 
 class RoundLimitTests(RulesCase):
-    """Only rounds that ended without a pass review count towards the limit."""
+    """Rounds that failed count towards the limit; rounds that were only opened again do not."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -351,13 +351,27 @@ class RoundLimitTests(RulesCase):
         self.review("fail")
         self.back_to_work()
 
-    def reopened(self) -> None:
-        """A round that passed, and was sent back while integrating."""
+    def pass_review(self) -> None:
+        """Start a round and take it through a passing review to integrating."""
         self.ok("move", self.tid, "in_review")
         self.check(self.tree)
         self.review()
         self.ok("move", self.tid, "integrating")
+
+    def reopened(self) -> None:
+        """A round that passed, and was sent back while integrating."""
+        self.pass_review()
         self.back_to_work("--reason", "conflicts with main")
+
+    def integration_check(self, gates: list[dict]) -> None:
+        set_gates(self.top, "integration", gates)
+        self.check(self.tree, "integration")
+
+    def failed_integration(self) -> None:
+        """A round that passed review, and was sent back because its integration gates failed."""
+        self.pass_review()
+        self.integration_check(FAILING)
+        self.back_to_work("--reason", "integration gates failed")
 
     def assert_used_up(self) -> None:
         self.assertIn(
@@ -394,6 +408,50 @@ class RoundLimitTests(RulesCase):
             self.ok("move", self.tid, "in_review")
             self.check(self.tree)
             self.back_to_work()
+        self.assert_used_up()
+
+    def test_a_failed_check_counts_even_after_a_pass_review(self) -> None:
+        set_gates(self.top, "code", FAILING)
+        for _ in range(3):
+            self.ok("move", self.tid, "in_review")
+            self.review()
+            self.check(self.tree)
+            self.back_to_work()
+        self.assert_used_up()
+
+    def test_failed_integration_checks_count(self) -> None:
+        for _ in range(3):
+            self.failed_integration()
+        self.assert_used_up()
+        self.ok("move", self.tid, "blocked", "--reason", "rounds")
+        self.ok("unblock", self.tid, "--rounds", "1")
+        self.ok("move", self.tid, "in_review")
+
+    def test_failed_reviews_and_failed_integrations_add_up(self) -> None:
+        self.failed_integration()
+        self.failed()
+        self.failed_integration()
+        self.assert_used_up()
+
+    def test_conflicts_with_main_never_use_up_the_limit(self) -> None:
+        for _ in range(5):
+            self.reopened()
+        self.ok("move", self.tid, "in_review")
+
+    def test_an_integration_check_that_passed_on_a_second_run_does_not_count(self) -> None:
+        for _ in range(3):
+            self.pass_review()
+            self.integration_check(FAILING)
+            self.integration_check(PASSING)
+            self.back_to_work("--reason", "conflicts with main")
+        self.ok("move", self.tid, "in_review")
+
+    def test_an_integration_check_that_failed_on_a_second_run_counts(self) -> None:
+        for _ in range(3):
+            self.pass_review()
+            self.integration_check(PASSING)
+            self.integration_check(FAILING)
+            self.back_to_work("--reason", "integration gates failed")
         self.assert_used_up()
 
 

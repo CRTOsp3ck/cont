@@ -338,13 +338,15 @@ def _review(project: Project, item: Item, round_no: int | None = None) -> dict:
 
 
 def _failed_rounds(project: Project, item: Item) -> int:
-    """How many of the ticket's rounds ended without a pass review.
+    """How many of the ticket's rounds had no pass review, or failed a check.
 
-    A round that passed and was opened again later, by a conflict with main or a changed spec
-    for example, is no sign that builder and reviewer cannot agree.
+    A round keeps only the latest record of each check, so gates that passed on a second run
+    did not fail. A round that passed and was opened again later, by a conflict with main or
+    a changed spec for example, is no sign of a fault in the ticket's code.
     """
     return sum(
         _review(project, item, round_no).get("verdict") != "pass"
+        or any(_check_failed(project, item, stage, round_no) for stage in checks.STAGES)
         for round_no in range(1, _round(item) + 1)
     )
 
@@ -372,8 +374,12 @@ def _require_same_specs(item: Item, review: dict) -> None:
         )
 
 
-def _check_failed(project: Project, item: Item, stage: str) -> bool:
-    record = checks.load_check_record(project, item.id, _round(item), stage)
+def _check_failed(
+    project: Project, item: Item, stage: str, round_no: int | None = None
+) -> bool:
+    """Whether a round's latest recorded check of the stage failed. Default: the current round."""
+    round_no = _round(item) if round_no is None else round_no
+    record = checks.load_check_record(project, item.id, round_no, stage)
     return record is not None and record.get("ok") is False
 
 

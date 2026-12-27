@@ -116,7 +116,7 @@ Use the first when the headings are the same. Use the second when a heading move
   cont move <ID> in_progress </dev/null
   ```
 
-Finished tickets are not listed. If finished work no longer matches the new text, make a ticket for the difference.
+Finished tickets are not listed. If finished work no longer matches the new text, make a ticket for the difference, with `--touches`, as step 3 of the milestone gate in `cont:cont` says.
 
 ## Decisions
 

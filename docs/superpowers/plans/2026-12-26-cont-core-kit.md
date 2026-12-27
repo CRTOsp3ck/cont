@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3 standard library only (floor 3.9), `unittest`, git, Claude Code plugin files (Markdown, JSON).
 
-**Spec:** `/Users/syed/dev/cont/docs/superpowers/specs/2026-12-26-cont-workflow-kit-design.md`
+**Spec:** `docs/superpowers/specs/2026-12-26-cont-workflow-kit-design.md`
 
 **Scope:** Plan 1 of 2. It covers spec section 15 steps 1 and 2 (script tests, dry run). Plan 2 (Unity pack and Unity smoke test) is outlined at the end and written once this one works, because it depends on the pack format built here and on installs that need the owner.
 
@@ -95,7 +95,7 @@ Ids: `INI-001`, `EPC-001`, `TSK-0001`, `BUG-0001`, `SPK-0001`. Ticket statuses: 
 **Interfaces:**
 - Produces: `contlib.__version__ = "0.1.0"`; `cli.main(argv: list[str] | None = None) -> int`; `cli.COMMANDS: dict[str, Callable]` (command name to handler); test helpers `make_repo() -> Path` (temp folder, `git init -b main`, one empty commit, local user name and email set), `cont(cwd: Path, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess` (text mode, captures both streams).
 
-- [ ] **Step 1:** `git init -b main` in `/Users/syed/dev/cont`. Add `.gitignore` with `__pycache__/` and `*.pyc`. Commit the existing design doc.
+- [ ] **Step 1:** `git init -b main` in the repository folder. Add `.gitignore` with `__pycache__/` and `*.pyc`. Commit the existing design doc.
 - [ ] **Step 2: Write the failing test**
 
 ```python
@@ -109,7 +109,7 @@ def test_unknown_command_is_usage_error(self):
 
 - [ ] **Step 3:** Run `python3 -m unittest discover -s tests -v`. Expected: FAIL, launcher not found.
 - [ ] **Step 4:** Write `plugin.json` (`name: cont`, `version: 0.1.0`, a one-line description), `marketplace.json` (marketplace `cont-local`, one plugin whose source is this folder), the launcher (executable, `#!/usr/bin/env python3`), and `cli.main` built on `argparse` subparsers.
-- [ ] **Step 5:** Run the tests. Expected: PASS. Run `claude plugin validate /Users/syed/dev/cont`. Expected: no errors. If the marketplace file is rejected, fix it to match the validator's message.
+- [ ] **Step 5:** Run the tests. Expected: PASS. Run `claude plugin validate <path to cont>`. Expected: no errors. If the marketplace file is rejected, fix it to match the validator's message.
 - [ ] **Step 6:** Commit: `feat: plugin skeleton and launcher`.
 
 ### Task 2: Header format
@@ -327,7 +327,7 @@ Behaviour: read the hook JSON from stdin. Take the target from `tool_input.file_
 - [ ] **Step 1: Write the failing tests** — run the script as a subprocess with a JSON payload: `test_board_path_denied`, `test_reviews_path_denied`, `test_relative_path_resolved_against_cwd`, `test_worktree_copy_denied`, `test_other_project_file_allowed`, `test_outside_any_project_allowed`, `test_garbage_input_allowed`, `test_custom_root_respected`.
 - [ ] **Step 2:** Run. Expected: FAIL.
 - [ ] **Step 3:** Implement. The script imports nothing from `contlib`; it must start fast and stand alone.
-- [ ] **Step 4:** Run. Expected: PASS. Run `claude plugin validate /Users/syed/dev/cont`. Expected: no errors.
+- [ ] **Step 4:** Run. Expected: PASS. Run `claude plugin validate <path to cont>`. Expected: no errors.
 - [ ] **Step 5:** Commit: `feat: guard hook for board and reviews`.
 
 ### Task 10: Generic pack content and agents
@@ -387,7 +387,7 @@ Every skill calls the script by its full path through the plugin root variable, 
 - [ ] **Step 2:** Run the whole suite. Expected: PASS. Fix any contract mismatch this exposes.
 - [ ] **Step 3:** Write `README.md`: what the kit is, how to load it (`claude --plugin-dir`), the phases, the commands, how to add a pack.
 - [ ] **Step 4:** Commit: `test: end-to-end lifecycle; docs: readme`.
-- [ ] **Step 5: Live dry run (needs the owner).** The owner makes an empty folder `/Users/syed/dev/cont-dryrun`, starts `claude --plugin-dir /Users/syed/dev/cont` in it, in auto mode, and types `/cont:cont`. Brief to give: a command-line word counter in Python that counts lines, words and characters of the files named, with tests. Approve the specs and the board when asked.
+- [ ] **Step 5: Live dry run (needs the owner).** The owner makes an empty folder `~/dev/cont-dryrun`, starts `claude --plugin-dir <path to cont>` in it, in auto mode, and types `/cont:cont`. Brief to give: a command-line word counter in Python that counts lines, words and characters of the files named, with tests. Approve the specs and the board when asked.
 - [ ] **Step 6: Check the dry run.** At least three tickets reach `done`. Each has a `round-N.md` by a reviewer other than its builder and a check record with `ok` true. Builders and reviewers showed in the agent panel. Asking the session to edit a ticket file directly is blocked by the hook, with the guard's message. Once, the owner closes the session while a ticket is `in_progress`, starts again, types `/cont:cont`, and the ticket is picked up and finished rather than restarted.
 - [ ] **Step 7:** Fix what the dry run shows (skill wording, the real field names in the hook payload, worktree handling). Re-run the affected part. Commit.
 - [ ] **Step 8: Install (needs the owner's yes for each).** Add the local marketplace and install the plugin so it loads in every session. Copy `shim/cont` to `~/.claude/skills/cont` so bare `/cont` works. Confirm `/cont` starts the entry skill in a fresh session.
