@@ -2,7 +2,7 @@
 
 cont is a Claude Code plugin that takes a short brief to a finished project through specs, tickets, building, review and release. A script keeps a board of tickets as Markdown files in your repository and enforces the rules; agents do the work, and you decide at set points. All state is in files, so a new session carries on where the last one stopped.
 
-**Status:** an early version, not yet proven in long unattended runs. It never pushes, and it installs nothing without your yes.
+**Status:** an early version, not yet proven in long unattended runs. It never pushes, and it installs only what you approved.
 
 ## What you need
 
@@ -57,7 +57,7 @@ Plain `/cont` works only with the optional shim: copy `shim/cont` from this repo
 | `release` | Work through the release checklist. You sign it off. |
 | `done` | Finished. New work goes back to an earlier phase. |
 
-You have three gates: **specs**, **board** and **release**. There is also one for every milestone. The first three come again after a move back to an earlier phase: going back to `specs` asks for all three again, to `breakdown` for the board and the release, and to `build` for the release. Milestone approvals stay. You are also asked before anything is installed outside the project, before any dependency that the approved technical spec does not name is added (even inside the project), and before money is spent.
+You have three gates: **specs**, **board** and **release**. There is also one for every milestone. The first three come again after a move back to an earlier phase: going back to `specs` asks for all three again, to `breakdown` for the board and the release, and to `build` for the release. Milestone approvals stay. The kit installs only what you approved. Your approval of the technical spec covers the project dependencies it names, installed inside the project, so you are not asked about those again. You are asked before anything is installed outside the project, before any other dependency is added (even inside the project), and before money is spent.
 
 ## A run
 
@@ -181,6 +181,8 @@ A gate is `{"name": "tests", "cmd": "npm test", "timeout": 600}`, with the time 
 - `run_limit` starts again each time `/cont` starts, so `/loop` defeats it.
 - A git commit hook or a signing prompt that waits for input stalls every `cont` call. Use a setup where merges need no prompt.
 - Nothing is pushed. Publishing is yours to do.
+- The kit's own code contacts no host, which is why its manifest lists none. What a project's dependency installs and gate commands reach is up to that project.
+- If an integration check that failed is run again and that run is cut off, the earlier failure is no longer on record, so that round does not count towards the round limit.
 - Run one orchestrating session per project.
 
 Run the tests with `python3 -m unittest discover -s tests -v`.

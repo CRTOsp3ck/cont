@@ -177,6 +177,12 @@ class SkillsTest(unittest.TestCase):
         self.assertIn('cont move <ID> blocked --reason "$text" </dev/null', start)
         self.assertIn("worktree failed: ", start)
 
+    def test_any_other_worktree_refusal_blocks_the_ticket_too(self):
+        text = skill_path("cont-ticket").read_text(encoding="utf-8")
+        start = text.partition("### 1. Start what is ready")[2].partition("\n### ")[0]
+        self.assertIn("If `cont worktree` is refused for any other reason", start)
+        self.assertIn("dropped or unknown", start)
+
     def test_every_ticket_made_during_the_build_names_its_touches(self):
         ticket = skill_path("cont-ticket").read_text(encoding="utf-8")
         entry = skill_path("cont").read_text(encoding="utf-8")

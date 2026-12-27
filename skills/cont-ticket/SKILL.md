@@ -91,7 +91,7 @@ git -C <worktree> merge --ff-only <main>
 cont claim <ID> --builder builder-<ID> </dev/null
 ```
 
-The second command matters only when the branch was made earlier; it brings it up to date. If `cont worktree` fails because of git (the message says `git worktree ... failed`, or the exit code is not 1), another agent may have been changing worktrees at the same moment: run it once more. If it fails again, block the ticket, so that the owner sees it at the next stop and `cont next` stops offering it. Run `cont move <ID> blocked --reason "$text" </dev/null` with the text `worktree failed: <git's message in one line>`, and go on with the other tickets. If the claim is refused, the ticket cannot start now: run `cont worktree <ID> --remove </dev/null` and skip it. Otherwise start its builder.
+The second command matters only when the branch was made earlier; it brings it up to date. If `cont worktree` fails because of git (the message says `git worktree ... failed`, or the exit code is not 1), another agent may have been changing worktrees at the same moment: run it once more. If it fails again, block the ticket, so that the owner sees it at the next stop and `cont next` stops offering it. Run `cont move <ID> blocked --reason "$text" </dev/null` with the text `worktree failed: <the message in one line>`, and go on with the other tickets. If `cont worktree` is refused for any other reason, such as a leftover folder in the way or a worktree on another branch, block the ticket in the same way at once: a second run would not help. Only a ticket that the message calls dropped or unknown needs no block: skip it. If the claim is refused, the ticket cannot start now: run `cont worktree <ID> --remove </dev/null` and skip it. Otherwise start its builder.
 
 ### 2. The builder reports
 
@@ -228,7 +228,7 @@ Look at every blocked ticket when you start, and again before you stop because n
 - **It starts with `needs owner:`:** leave it until the owner has said yes or no. See Installs.
 - **It waits for a path another ticket holds:** see Another path.
 - **Its failed rounds have reached the limit:** only the owner can grant more. Tell them the open findings, or the gates that keep failing, at the next stop. On their yes to that ticket, run `cont unblock <ID> --rounds <N> </dev/null`. If the builder has already fixed the last findings, go to step 2 and submit it.
-- **It starts with `worktree failed:`:** tell the owner git's message at the next stop. Once the cause is gone, unblock it.
+- **It starts with `worktree failed:`:** tell the owner the message at the next stop. Once the cause is gone, unblock it.
 - **Anything else** is for the owner, at the next stop.
 
 A ticket that is `todo` and no longer wanted is retired with `cont drop <ID> --reason "$text" </dev/null`, which makes it `dropped`.
