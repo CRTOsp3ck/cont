@@ -130,7 +130,7 @@ When the milestone is finished:
    - An untracked path, such as the dependency folder: it is not ignored. Leave it.
    - A tracked file: put it back with `git -C <top> restore -- <path>`, or it could stop a later `cont merge`. Never restore a path that is in the record: that change is the owner's.
 
-   Then run every command under `gates` and `integration_gates` in `<root>/pack.json` once, and make a bug ticket for each one that fails. If this step made any bug ticket, from the install or from a gate, commit the board and go back to building.
+   Then run every command under `gates` and `integration_gates` in `<root>/pack.json` once, and make a bug ticket for each one that fails, in the same way. If this step made any bug ticket, from the install or from a gate, commit the board and go back to building.
 2. If `gates` in the status already has `milestone-<INI-ID>`, the owner has passed this milestone before: go to step 4 and leave out the approval. Otherwise tell the owner how to run or try the result, with the exact commands from the technical spec. List the tickets added since the last gate, one line each (see below), and the decisions they have not seen (see Decisions in `cont:cont-specs`). Settle any open change request (`cont:cont-specs`, Change an approved spec). Then stop for the owner.
 3. Feedback becomes tickets under the epic concerned. An epic of the current milestone, or of one already passed, can take them; a ticket under a later milestone waits for that milestone. If no epic fits, make one with `cont new epic --title '...' --parent <INI-ID> </dev/null`. Use `cont new bug` for something that works wrongly and `cont new task` for something new:
 
@@ -149,6 +149,8 @@ When the milestone is finished:
    EOF
    ```
 
+   Every `cont new bug`, `cont new task` and `cont new spike` names `--touches`: the paths the work will change. When you are not sure, give the paths of the ticket where the problem was noticed or, for a gate that failed, the paths its output names. `touches` is what keeps two builders off the same file, and `cont validate` only checks for it on the way into `build`.
+
    A change to what the product should do is a spec change: follow `cont:cont-specs`. More than a few tickets is a re-plan: follow `cont:cont-breakdown`. Then go back to building.
 4. When the owner passes the milestone, run `cont gate approve milestone-<INI-ID> </dev/null`. If there is a next milestone, run `cont milestone <next INI-ID> </dev/null`, commit the board and go on building. If not, run `cont phase release </dev/null` and commit the board. If that is refused because tickets are not done, they are blocked: stop, and tell the owner what each one needs.
 
@@ -164,13 +166,17 @@ When the milestone is finished:
 
 ## Tickets added since the last gate
 
-Tickets are added while building: bugs that reviews turned up, work a spike proposed, gates that failed. The owner has not seen them, so the milestone gate and the release list them. Commit the board first. Then this prints the file of each one, counted from the commit that recorded the last approval:
+Tickets are added while building: bugs that reviews turned up, work a spike proposed, gates that failed. The owner has not seen them, so the milestone gate and the release list them. Commit the board first. Then this prints the file of each one, counted from the commit that recorded the last approval of a board, a milestone or a release. The approval of the specs does not count, because no tickets are listed there:
 
 ```
 last="$(git -C <top> log --format=%H -G'^gate_' -- <root>/project.md | while read -r c; do
-  if git -C <top> show --format= "$c" -- <root>/project.md | grep -q '^+gate_'; then echo "$c"; break; fi
+  if git -C <top> show --format= "$c" -- <root>/project.md | grep -qE '^[+]gate_(board|milestone|release)'; then echo "$c"; break; fi
 done)"
-git -C <top> diff --name-only --diff-filter=A "$last" HEAD -- <root>/board/tickets
+if [ -n "$last" ]; then
+  git -C <top> diff --name-only --diff-filter=A "$last" HEAD -- <root>/board/tickets
+else
+  git -C <top> ls-files -- '<root>/board/tickets/*.md'  # no such approval yet: every ticket is new
+fi
 ```
 
 Give each one a line: its id, its title, its status, and where it came from. If there are none, say so.

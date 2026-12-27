@@ -132,9 +132,9 @@ class SkillsTest(unittest.TestCase):
             with self.subTest(path=path.relative_to(REPO)):
                 text = path.read_text(encoding="utf-8")
                 self.assertNotRegex(text, r"(uses up|costs) (a|one)( \w+)? round")
-        self.assertIn(
-            "only failed rounds do", skill_path("cont-ticket").read_text(encoding="utf-8")
-        )
+        ticket = skill_path("cont-ticket").read_text(encoding="utf-8")
+        self.assertIn("only failed rounds do", ticket)
+        self.assertIn("failed review, a failed lane check or a failed integration check", ticket)
 
     def test_replan_leaves_no_board_files_staged(self):
         text = skill_path("cont-breakdown").read_text(encoding="utf-8").partition("## Re-plan")[2]
@@ -163,6 +163,39 @@ class SkillsTest(unittest.TestCase):
             with self.subTest(section=start):
                 section = text.partition(start)[2].partition(end)[0]
                 self.assertIn("tickets added since the last gate", section)
+
+    def test_the_specs_approval_is_not_a_gate_that_lists_tickets(self):
+        text = skill_path("cont").read_text(encoding="utf-8")
+        section = text.partition("## Tickets added since the last gate")[2].partition("\n## ")[0]
+        snippet = _FENCED.findall(section)[0]
+        self.assertIn("gate_(board|milestone|release)", snippet)
+        self.assertNotIn("'^+gate_'", snippet)
+
+    def test_a_worktree_that_fails_twice_blocks_the_ticket(self):
+        text = skill_path("cont-ticket").read_text(encoding="utf-8")
+        start = text.partition("### 1. Start what is ready")[2].partition("\n### ")[0]
+        self.assertIn('cont move <ID> blocked --reason "$text" </dev/null', start)
+        self.assertIn("worktree failed: ", start)
+
+    def test_every_ticket_made_during_the_build_names_its_touches(self):
+        ticket = skill_path("cont-ticket").read_text(encoding="utf-8")
+        entry = skill_path("cont").read_text(encoding="utf-8")
+        specs = skill_path("cont-specs").read_text(encoding="utf-8")
+        for text, start, end in (
+            (ticket, "### 2. The builder reports", "\n### "),
+            (ticket, "### 6. Merge", "\n### "),
+            (entry, "### Milestone gate", "\n## "),
+            (specs, "## Clear stale references", "\n## "),
+        ):
+            with self.subTest(section=start):
+                section = text.partition(start)[2].partition(end)[0]
+                self.assertIn("`--touches`", section)
+        for path in (*map(skill_path, SKILLS), REPO / "agents/planner.md"):
+            for code in _FENCED.findall(path.read_text(encoding="utf-8")):
+                joined = code.replace("\\\n", " ")
+                for line in re.findall(r"^ *cont new (?:task|bug|spike) .*", joined, re.MULTILINE):
+                    with self.subTest(path=path.relative_to(REPO), line=line):
+                        self.assertIn("--touches ", line)
 
     def test_adding_a_dependency_to_the_spec_needs_the_owner(self):
         text = skill_path("cont-specs").read_text(encoding="utf-8")
