@@ -1,5 +1,7 @@
 # cont — autonomous ticket-driven workflow kit for Claude Code
 
+The build of plan 1 changed parts of this design: where this text and section 18 differ, section 18 is right.
+
 Design, 2026-12-26. Status: **draft, awaiting approval**.
 
 Items marked **[call]** are decisions made by the author of this document, not by the owner. They are open to change at review.
@@ -301,3 +303,151 @@ Everything else is the workflow's job.
 - **Orchestrator context growth** on long runs. Mitigated by keeping all state on disk and keeping agent reports short; a per-ticket lead agent is the fallback if this is not enough.
 - **Asset quality** is the weakest part of "everything generated". The GDD gate is where art direction is matched to what the pipeline can deliver.
 - **Unity headless quirks** (licence activation in batch mode, rendering without a window, import times). The first Unity tickets in the pilot should be spikes that prove the headless loop on this machine.
+
+## 18. Amendments made during the build of plan 1
+
+Changes made while the core kit was built. The sections above are left as they were first written.
+
+### 18.1 Every ticket goes through `integrating`
+
+- **Original (sections 9, 11 step 6 and 12):** `integrating` was used only when the pack named an integration lane; otherwise a ticket went from `in_review` straight to `verified`.
+- **Now:** every ticket in every pack goes `in_review` → `integrating` → `verified`. In `integrating`, main is merged into the ticket's branch if main has moved in code, and `cont check ID --stage integration` runs on the tip. If the pack's `integration_gates` is empty, the lane's gates run again. To reach `verified`: that check passed on the tip; the tip contains main; the reviewed commit is in its history; there are no commits other than merges beyond the reviewed one and main; and every merge is a clean one, with no conflict resolved by hand. "Contains main" leaves out differences under `board/`, `reviews/` and `project.md`, which the script writes on main all the time.
+- **Why:** one merge model serves every pack. A conflict resolved by hand then goes through review again, as intended (18.16 says how such rounds are counted).
+
+### 18.2 `cont merge` is the only way to `done`
+
+- **Original (sections 9 and 11 step 7):** `verified → done` happened when the branch was merged; the orchestrator merged it and then moved the ticket.
+- **Now:** `cont merge ID` holds the board lock and checks that the ticket is `verified`, the branch tip is still the verified commit, it contains main, the main checkout is on the main branch and the merge has no conflicts. It then makes a local `git merge --no-ff` and sets `done`. A merge already in progress is refused and left alone. `cont move ID done` is always refused.
+- **Why:** the check and the merge have to be one step, so that what is merged is what was verified.
+
+### 18.3 Ways back
+
+- **Original (sections 9 and 10):** the state diagram showed ways back to `changes_requested` and from `blocked`, without conditions. The only stated way back between phases was from a milestone gate to build.
+- **Now, for tickets:**
+  - `in_review` → `changes_requested` needs one of: a fail review; a failed lane check; a pass review of a commit that is no longer the tip; or a pass review whose spec references are no longer the ticket's.
+  - `integrating` → `changes_requested` and `verified` → `changes_requested` are allowed with `--reason`.
+  - `verified` → `integrating` is allowed.
+  - `changes_requested` → `in_progress` → `in_review` starts the next round.
+  - Any status except `done` and `dropped` can go to `blocked` with `--reason`; `unblock` puts it back.
+- **Now, for phases:** breakdown may go back to specs; build to specs or breakdown; release to specs, breakdown or build; done to any earlier phase from specs on. A backward move has no conditions of its own. It removes the approvals from the target phase onwards: going to specs removes specs, board and release; to breakdown, board and release; to build, release. Milestone approvals stay.
+- **Why:** each of these was a dead end. Going back only adds checks, and the owner approves changed specs and a changed board again. A stale pass means one more review, because unreviewed code or text was added (18.16).
+
+### 18.4 `unblock --rounds`
+
+- **Original (sections 9 and 14):** a fourth review round was refused and the ticket went to `blocked` for the owner, with no stated way to go on.
+- **Now:** `cont unblock ID --rounds N` raises that ticket's limit by N, only on the owner's say-so. The default is still three.
+- **Why:** the design says the owner unblocks such tickets, so there must be a way on.
+
+### 18.5 A review is tied to what it read
+
+- **Original (sections 9 and 11 step 3):** a review file for the current round with verdict `pass`, from an agent other than the builder, plus a passing check, let a ticket move on.
+- **Now:** `cont review` needs `--commit`, a real commit: the one the reviewer read. To reach `integrating`, the pass review, the passing lane check and the branch tip must all be that commit. Anyone who has built the ticket, now or earlier, cannot review it. The review also records the ticket's spec references. If they are restamped or edited after a pass, the pass is stale: moves to `integrating` and `verified`, and `cont merge`, are refused until the ticket is sent back and reviewed again.
+- **Why:** what ships must have had an independent review. Tying the spec too lets references be updated on started tickets without weakening that review.
+
+### 18.6 Claiming, `next` and gate approvals belong to a phase
+
+- **Original (section 9):** the rules on dependencies, overlapping paths, lane limits and the overall cap were stated, the last three for `next` but not for `claim`. Neither command was tied to a phase, and nor was `gate`.
+- **Now:** `next`, and `claim` on a `todo` ticket, work only in `build` and apply the same start rules: dependencies `done`, the milestone rule below, `max_parallel`, the lane limit and no overlap of `touches`. A ticket may start when its initiative is the current milestone, is not marked as a milestone, or is a milestone already approved; a ticket under a future milestone waits. Gates are approved with `cont gate approve NAME`: `specs` only in `specs`, `board` only in `breakdown`, a milestone only in `build` for the current milestone when all its tickets are finished, `release` only in `release`. `cont milestone` accepts only an initiative marked as a milestone.
+- **Why:** the owner's gates must hold in the script, not only in skill text. Parallel work must stay safe even if the orchestrator skips `next`.
+
+### 18.7 Changing and retiring tickets
+
+- **Original (sections 9 and 10):** the planner was to revise tickets that had not started, but no command did it, and there was no way to retire one.
+- **Now:**
+  - `cont edit` changes a ticket that is `todo`, or blocked from `todo`, and runs the checks of `new` again.
+  - On a started ticket it takes only `--spec` and `--touches`, with no new body. `touches` may only grow, and must not overlap a ticket that holds those paths. It cannot edit a `done` or `dropped` ticket.
+  - `cont restamp` works in every status except `done` and `dropped`, and writes a log line when a hash changed.
+  - `cont drop ID --reason TEXT` sets the final status `dropped`, from `todo` or blocked from `todo`. It is refused while an open ticket depends on it.
+  - `cont drop --abandon` drops started work, in any status except `done`, only on the owner's say-so. The branch and worktree are left alone.
+  - Dropped tickets count as finished for milestones and release. `new` and `edit` refuse one as a dependency. `cont worktree ID --remove` still works on it.
+- **Why:** section 10 needs re-planning, and only the script writes the board. Without `--abandon`, a started ticket that was given up would hold up its milestone and the release for ever.
+
+### 18.8 Disputing a finding
+
+- **Original (section 11 steps 4 and 5):** findings went to the builder, and the next reviewer checked that each was resolved.
+- **Now:** a builder who can show a finding is wrong leaves the code and reports a `disputed:` line with evidence. The orchestrator copies it into the ticket's Log with `cont note`. The next reviewer treats it as a claim to test, then withdraws or upholds the finding.
+- **Why:** it keeps the reviewer independent of the builder's report.
+
+### 18.9 What the guard hook covers
+
+- **Original (section 9):** the hook denied Edit and Write calls on `docs/board/**`.
+- **Now:** it denies Edit, Write, MultiEdit and NotebookEdit calls on both `board/` and `reviews/`, under whatever root folder the project uses. It does not watch Bash. If the hook itself fails, or its script is missing, it lets the call through.
+- **Why:** review files are the evidence the rules read. A fault in the hook must not block ordinary editing. Tamper-proofing is still a non-goal (section 3).
+
+### 18.10 Checks
+
+- **Original (section 9):** `check` ran the gates for the ticket's current stage and recorded each command, its exit code and its log path against the round.
+- **Now:** a recorded check refuses a checkout with uncommitted or untracked files that are not ignored; files under `board/` and `reviews/` do not count. If the checkout changes during the run, the record is a fail. With `--no-record` it prints a `warning:` line instead of refusing. It does not hold the board lock while gates run. A recorded check prints the record file path and the log path of each failed gate.
+- **Why:** the evidence must belong to the commit being merged. Gates can take minutes and must not block other agents. The warning lets a builder see a problem before handing over.
+
+### 18.11 Gates for lanes, and free slots
+
+- **Original (sections 9 and 12.1):** gate commands were filled in per project; no move was refused for lack of them. Lane limits and the overall cap were stated for `next`, and an integrating ticket counted against the integration lane.
+- **Now:** `cont move ID in_review` is refused when the ticket's lane has no gates. `cont phase build` needs gates for every lane used by a ticket. `cont phase release` needs every ticket `done` or `dropped`. `cont move ID integrating` is refused while the integration lane is full. `cont unblock` is refused when putting the ticket back would exceed `max_parallel` or its lane limit. A ticket going back to `changes_requested` is never held up by these limits.
+- **Why:** a ticket must not enter a state it cannot leave, or a project reach release unfinished. The integration lane may be a single queue, such as one editor.
+
+### 18.12 Held tickets during a spec change
+
+- **Original (sections 10 and 11, "Spec conflicts"):** the ticket that met the problem was blocked and a change request written. Nothing said what happened to other tickets.
+- **Now:** while a change to what the product does waits for the owner, and until the re-plan is approved or the change refused, `todo` tickets that reference the sections concerned are blocked with a reason that names the change request. Other tickets carry on. `validate` and the `phase build` guard ignore spec references on `done` and `dropped` tickets.
+- **Why:** `cont next` then never offers work that is about to change. Finished work is not judged again against a later spec.
+
+### 18.13 Installs
+
+- **Original (sections 4, 10 and 14):** installs needed the owner's yes, and a run stopped when it needed one.
+- **Now:** the owner's approval of the technical spec is the yes for the project dependencies it names, installed from the project's own manifest or lock file and only inside the project. Anything else (system-wide, global, or not named there) needs a separate yes. When only one ticket needs it, only that ticket is blocked (a missing prerequisite found by doctor still stops the run). The run then carries on and lists the need when it next stops. Before a milestone gate, the named dependencies are also installed in the main checkout.
+- **Why:** runs are meant to last for hours, so one ticket must not halt the rest, and ordinary dependency installs must not stop every run.
+
+### 18.14 Smaller changes
+
+- `cont new` refuses unknown `--deps` ids, and `touches` that are absolute or contain `..`. Repeated `--deps`, `--touches` and `--spec` add up. A lost dependency or two spellings of one path would break scheduling.
+- `cont new` and `cont review` read text from stdin: give a heredoc or `</dev/null`.
+- Ticket headers gain `verified_commit`, `past_builders` and `round_limit` once they have a value. `title`, `blocked_reason`, `builder`, `reviewer`, `commit` and `verified_commit` are always read as text.
+- A header value with a line break, or a list item with a comma, is refused (exit 2).
+- The script reads `project.md` and `pack.json` again when it takes the board lock, so changes to them are made inside the lock. The lock cannot be taken twice by one process.
+- `BOARD.md` is rewritten after every command that changes the board.
+- The kit's tests are run with the discover form: `python3 -m unittest discover -s tests -p 'test_x.py' -v`.
+
+### 18.15 Older statements that are not true of the kit
+
+- **Section 12** says a project overrides pack values in `docs/project.md`. The script reads the project's own `<root>/pack.json`, so that is the file to change. `project.md` holds project settings such as `max_parallel`, `run_limit` and `groups`.
+- **Section 9** says `status` lists stale claims. It lists `active` tickets, with builder and claim time. The skill works out which claims are stale at the start of a session.
+- **Section 5** says setup offers to install the `/cont` shim. It does not. Installing it is an optional step by hand, described in the README.
+- **Section 8** shows only the root folder. Three things were added to that layout: `.cont.json` at the top of the project (where the root folder is, and the main branch), `.cont/` beside it (worktrees and run notes, ignored by git), and `<root>/pack.json` (the project's own copy of the pack's settings).
+- **Section 11 step 1** says claiming creates the branch. `cont worktree ID` replaced that: it makes the branch `cont/<ID>` and its worktree, and `cont claim` only records the builder.
+
+### 18.16 Only failed rounds count towards the round limit
+
+- **Original (section 9, and 18.4):** a ticket had at most three review rounds, and every return to `in_review` used one.
+- **Now:** only a round that ended without a pass review counts: one with a fail review, or one sent back on a failed lane check with no review. A round whose review was a pass, and that was opened again later, does not count, whatever the cause: a conflict with main, a later commit, a spec restamp, an integration failure, or a reason given from `integrating` or `verified`. `review_round` still counts every round, because it names the files. `unblock --rounds` still raises the limit.
+- **Why:** the limit is there to stop a builder and a reviewer going back and forth for ever. Counting other causes would block tickets for the owner through no fault in their code, and the owner asked for long runs unattended. The price is that a ticket can have more reviews before the owner hears of it.
+
+### 18.17 `project.md` is guarded, and `cont set`
+
+- **Original (section 9, and 18.9):** the hook covered the board and reviews folders. Nothing protected `project.md`, and its limits were changed by editing it.
+- **Now:** the hook also denies edits of `<root>/project.md`. `cont set max_parallel N` (1 or more) and `cont set run_limit N` (0 or more; 0 is no limit) change those two values and nothing else. The skills forbid editing `project.md` and `.cont.json`, and use `cont set` only when the owner asked in chat.
+- **Why:** `project.md` records the phase and the owner's approvals. One edit could have passed a gate with no check at all.
+
+### 18.18 Gate logs stay out of git
+
+- **Original (section 8):** nothing was said about gate logs, and every board commit took them in.
+- **Now:** `init` writes `<root>/reviews/.gitignore` with `logs/` and `*.tmp`, and the board's ignore file has `*.tmp` too. A recorded `cont check` writes the reviews file if it is missing, for projects set up earlier. Reviews and check records are still committed.
+- **Why:** logs can be large, they matter only for the round in hand, and they could not be taken out of the main branch later without rewriting its history.
+
+### 18.19 `validate` reports a ticket with no `touches`
+
+- **Original (section 9):** `validate` did not look at `touches`.
+- **Now:** a ticket that is not `done` or `dropped` and has an empty `touches` gives the finding `no-touches`, so `cont phase build` is refused. `cont new` still accepts it.
+- **Why:** `touches` is the only thing that keeps two builders off the same file. A ticket that truly touches nothing needs a path to stand in.
+
+### 18.20 Blank commands are refused
+
+- **Original (section 12):** any text was accepted as a gate's `cmd` or a prerequisite's `check`.
+- **Now:** one that is blank makes the pack unreadable: every command that loads it exits with 2 and names the file and the gate.
+- **Why:** a blank command exits with 0, so a gate that ran nothing was recorded as a pass.
+
+### 18.21 The git version is checked
+
+- **Original (section 12.1):** the generic pack's prerequisite only checked that git runs.
+- **Now:** it needs git 2.38 or later, and its `manual` text says so.
+- **Why:** integration uses `git merge-tree --write-tree`, which came with 2.38. An older git was found out only in the middle of integrating a ticket.
