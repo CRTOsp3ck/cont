@@ -2,6 +2,11 @@
   "name": "cont",
   "version": "0.2.0",
   "description": "Autonomous, ticket-driven development for Claude Code: takes a short brief through specs, tickets, building, independent review and release, with a script that enforces the rules and keeps all state in your repository.",
+  "author": {
+    "name": "sp3ck",
+    "url": "https://github.com/CRTOsp3ck/cont"
+  },
+  "license": "MIT",
   "homepage": "https://github.com/CRTOsp3ck/cont",
   "repository": "https://github.com/CRTOsp3ck/cont",
   "keywords": ["workflow", "tickets", "agents", "autonomous", "code-review", "planning"],

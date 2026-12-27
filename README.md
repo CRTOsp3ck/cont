@@ -184,3 +184,7 @@ A gate is `{"name": "tests", "cmd": "npm test", "timeout": 600}`, with the time 
 - Run one orchestrating session per project.
 
 Run the tests with `python3 -m unittest discover -s tests -v`.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
