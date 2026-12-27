@@ -2,6 +2,8 @@
 
 cont is a Claude Code plugin that takes a short brief to a finished project through specs, tickets, building, review and release. A script keeps a board of tickets as Markdown files in your repository and enforces the rules; agents do the work, and you decide at set points. All state is in files, so a new session carries on where the last one stopped.
 
+**Status:** an early version, not yet proven in long unattended runs. It never pushes, and it installs nothing without your yes.
+
 ## What you need
 
 - git 2.38 or later
@@ -9,17 +11,40 @@ cont is a Claude Code plugin that takes a short brief to a finished project thro
 - Claude Code
 - macOS or Linux (the script uses Unix file locks)
 
-## Start
+## Install
 
-Load the plugin for one session, from the folder of your project:
+In Claude Code 2.1.275 or later:
+
+```
+/plugin install cont --marketplace CRTOsp3ck/cont
+```
+
+In older versions, add the marketplace first:
+
+```
+/plugin marketplace add CRTOsp3ck/cont
+/plugin install cont@cont
+```
+
+To update, run this in a terminal:
+
+```
+claude plugin update cont@cont
+```
+
+A new version is published by raising `version` in `.claude-plugin/plugin.json`, so changes that do not raise it do not reach you.
+
+To try cont from a clone without installing it, load it for one session, from the folder of your project:
 
 ```
 claude --plugin-dir /path/to/cont
 ```
 
-Then type `/cont:cont`, with your brief if you have one. Use a permission mode that lets agents work without asking at every step: background agents cannot answer permission prompts. The kit never changes your permission settings.
+## Start
 
-Two steps are optional and yours to take. You can install the plugin from this folder as a local marketplace (`cont-local`), so that it loads in every session. You can also copy `shim/cont` to your personal skills folder, so that plain `/cont` works.
+Start Claude Code in the folder of your project and type `/cont:cont`, with your brief if you have one. Use a permission mode that lets agents work without asking at every step: background agents cannot answer permission prompts. The kit never changes your permission settings.
+
+Plain `/cont` works only with the optional shim: copy `shim/cont` from this repository to your personal skills folder.
 
 ## Phases
 
@@ -36,7 +61,7 @@ You have three gates: **specs**, **board** and **release**. There is also one fo
 
 ## A run
 
-The session you type in runs the project. For each ticket that is ready, it makes a branch and a worktree, and starts a builder agent. A fresh reviewer agent, never the builder, then runs the gates and reads the change. A failed review goes back to the builder. After three failed rounds the ticket is blocked until you grant more. A round that passed and was opened again later, for example because of a conflict with the main branch, means another review but does not count. A passed ticket is brought up to date with the main branch, checked again and merged. Tickets that do not touch the same paths run side by side, three at once by default.
+The session you type in runs the project. For each ticket that is ready, it makes a branch and a worktree, and starts a builder agent. A fresh reviewer agent, never the builder, then runs the gates and reads the change. A failed review goes back to the builder. After three failed rounds the ticket is blocked until you grant more. A round fails on a failed review, a failed check at review, or a failed check after merging the main branch. A round that is opened again only because of a conflict with the main branch, a later commit or a changed spec means another review but does not count. A passed ticket is brought up to date with the main branch, checked again and merged. Tickets that do not touch the same paths run side by side, three at once by default.
 
 A run stops when:
 
@@ -75,7 +100,7 @@ The skills call the script for you. It is in the plugin folder, not in your proj
 | `cont worktree ID [--remove]` | Make or find the ticket's worktree and print its path, or remove it. |
 | `cont claim ID --builder NAME` | Give a ticket to a builder. |
 | `cont move ID STATUS [--reason TEXT]` | Change a ticket's status, if the rules allow. |
-| `cont unblock ID [--rounds N]` | Put a blocked ticket back. `--rounds` raises the limit on failed review rounds by N. |
+| `cont unblock ID [--rounds N]` | Put a blocked ticket back. `--rounds` raises the limit on failed rounds by N. |
 | `cont note ID TEXT` | Add a line to the ticket's log. |
 | `cont review ID --verdict pass\|fail --reviewer NAME --commit SHA` | Record a review. The findings come on stdin. |
 | `cont check ID [--stage lane\|integration] [--cwd DIR] [--no-record]` | Run the gates. `--no-record` tries them without keeping the result. |

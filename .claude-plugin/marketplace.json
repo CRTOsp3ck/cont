@@ -1,13 +1,14 @@
 {
-  "name": "cont-local",
+  "name": "cont",
+  "description": "The cont plugin: an autonomous, ticket-driven development workflow for Claude Code.",
   "owner": {
-    "name": "cont"
+    "name": "CRTOsp3ck"
   },
   "plugins": [
     {
       "name": "cont",
       "source": "./",
-      "description": "Autonomous dev workflow kit."
+      "description": "Autonomous, ticket-driven development for Claude Code: takes a short brief through specs, tickets, building, independent review and release, with a script that enforces the rules and keeps all state in your repository."
     }
   ]
 }

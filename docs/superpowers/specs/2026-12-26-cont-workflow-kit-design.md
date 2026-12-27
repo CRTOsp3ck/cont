@@ -418,6 +418,8 @@ Changes made while the core kit was built. The sections above are left as they w
 
 ### 18.16 Only failed rounds count towards the round limit
 
+18.22 changes this for rounds that failed a check.
+
 - **Original (section 9, and 18.4):** a ticket had at most three review rounds, and every return to `in_review` used one.
 - **Now:** only a round that ended without a pass review counts: one with a fail review, or one sent back on a failed lane check with no review. A round whose review was a pass, and that was opened again later, does not count, whatever the cause: a conflict with main, a later commit, a spec restamp, an integration failure, or a reason given from `integrating` or `verified`. `review_round` still counts every round, because it names the files. `unblock --rounds` still raises the limit.
 - **Why:** the limit is there to stop a builder and a reviewer going back and forth for ever. Counting other causes would block tickets for the owner through no fault in their code, and the owner asked for long runs unattended. The price is that a ticket can have more reviews before the owner hears of it.
@@ -451,3 +453,9 @@ Changes made while the core kit was built. The sections above are left as they w
 - **Original (section 12.1):** the generic pack's prerequisite only checked that git runs.
 - **Now:** it needs git 2.38 or later, and its `manual` text says so.
 - **Why:** integration uses `git merge-tree --write-tree`, which came with 2.38. An older git was found out only in the middle of integrating a ticket.
+
+### 18.22 A round that failed a check counts, even after a pass review
+
+- **Original (18.16):** a round whose review was a pass never counted towards the round limit, whatever sent it back, and an integration failure was named as one of those causes.
+- **Now:** a round counts as failed when its review was not a pass, when its lane check failed, or when its integration check failed. The latest record of each check decides, so gates that failed and then passed on a second run in the same round do not count. A round that passed review and its checks still does not count if it is opened again because of a conflict with main, a commit made after the pass or a change of spec references. The refusal still gives the number of failed rounds, and `unblock --rounds` still raises the limit.
+- **Why:** a ticket that kept passing review but failing its integration gates never reached the limit, so a broken or unreliable gate could keep agents busy without end. A ticket that keeps failing its integration gates must reach the owner.
